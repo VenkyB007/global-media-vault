@@ -1,4 +1,16 @@
 {
   "sharedFolder": "",
-  "tmdbApiKey": ""
+  "tmdbApiKey": "",
+  "notifyEmail": {
+    "enabled": false,
+    "to": ["guest@example.com"],
+    "from": "Media Vault <you@gmail.com>",
+    "vaultUrl": "http://100.x.x.x:3000",
+    "smtp": {
+      "host": "smtp.gmail.com",
+      "port": 587,
+      "secure": false,
+      "user": "you@gmail.com"
+    }
+  }
 }

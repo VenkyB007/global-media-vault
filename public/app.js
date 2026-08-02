@@ -28,12 +28,15 @@ const copySheet = document.querySelector('#copy-sheet');
 const copyLinkInput = document.querySelector('#copy-link-input');
 const copyLinkBtn = document.querySelector('#copy-link-btn');
 const closeCopySheet = document.querySelector('#close-copy-sheet');
+const notifyBtn = document.querySelector('#notify-btn');
 const themeColorMeta = document.querySelector('#theme-color-meta');
 
 const THEME_KEY = 'media-vault-theme';
 const PLAYER_KEY = 'media-vault-preferred-player';
 const ALPHA_KEY = 'media-vault-alpha';
 const ALBUM_KEY = 'media-vault-album';
+const SEEN_KEY = 'media-vault-seen-at';
+const ALERTS_KEY = 'media-vault-alerts';
 const BROWSER_VIDEO = new Set(['video/mp4', 'video/webm', 'video/quicktime', 'video/x-m4v']);
 
 let mediaItems = [];
@@ -45,6 +48,9 @@ let pendingFiles = [];
 let playerToastTimer = 0;
 let isAdmin = false;
 let isHost = false;
+let updateTimer = 0;
+let alertsEnabled = localStorage.getItem(ALERTS_KEY) === '1';
+let suppressUpdateUntil = 0;
 
 const fmt = (n) => (n < 1024 * 1024
   ? `${Math.ceil(n / 1024)} KB`
@@ -242,6 +248,11 @@ function showPlayerToast(message, { ms = 9000 } = {}) {
   el.textContent = message;
   el.hidden = false;
   el.classList.add('is-visible');
+  el.onclick = () => {
+    clearTimeout(playerToastTimer);
+    el.classList.remove('is-visible');
+    el.hidden = true;
+  };
   clearTimeout(playerToastTimer);
   playerToastTimer = setTimeout(() => {
     el.classList.remove('is-visible');
@@ -1134,6 +1145,8 @@ async function runUploads() {
     }
     if (failed === 0) {
       setStatus(status, `Uploaded ${files.length} file${files.length === 1 ? '' : 's'}.`, 'ok');
+      markUpdatesSeen();
+      suppressUpdateUntil = Date.now() + 15000;
       setTimeout(closeUploadSheet, 700);
     } else {
       setStatus(status, `Finished with ${failed} error${failed === 1 ? '' : 's'}.`, 'error');
@@ -1201,6 +1214,131 @@ async function load() {
   }
 
   renderLibrary();
+  startUpdateWatcher();
+}
+
+function alertsSupported() {
+  return typeof Notification !== 'undefined';
+}
+
+function canUseSystemNotifications() {
+  return alertsSupported()
+    && window.isSecureContext
+    && Notification.permission === 'granted';
+}
+
+function syncNotifyButton() {
+  if (!notifyBtn) return;
+  notifyBtn.setAttribute('aria-pressed', String(alertsEnabled));
+  notifyBtn.classList.toggle('is-on', alertsEnabled);
+  notifyBtn.title = alertsEnabled
+    ? 'Alerts on — toast when new media is added (keep this page open)'
+    : 'Turn on alerts for new media';
+}
+
+async function enableAlerts() {
+  alertsEnabled = true;
+  localStorage.setItem(ALERTS_KEY, '1');
+
+  // iPhone Safari (especially on http://) usually cannot show system banners.
+  // Prefer quiet in-app alerts — don't scare users with a "blocked" message.
+  if (alertsSupported() && window.isSecureContext && Notification.permission === 'default') {
+    try { await Notification.requestPermission(); } catch { /* ignore */ }
+  }
+
+  syncNotifyButton();
+  showPlayerToast(
+    canUseSystemNotifications()
+      ? 'Alerts on.'
+      : 'Alerts on. Keep this page open to see new media.',
+    { ms: 4000 },
+  );
+}
+
+function disableAlerts() {
+  alertsEnabled = false;
+  localStorage.setItem(ALERTS_KEY, '0');
+  syncNotifyButton();
+  showPlayerToast('Alerts off.', { ms: 2500 });
+}
+
+function markUpdatesSeen(latestAt) {
+  if (latestAt) localStorage.setItem(SEEN_KEY, latestAt);
+  else {
+    fetch('/api/updates')
+      .then((r) => r.json())
+      .then((body) => {
+        if (body.latestAt) localStorage.setItem(SEEN_KEY, body.latestAt);
+      })
+      .catch(() => {});
+  }
+}
+
+function notifyNewMedia(items) {
+  const count = items.length;
+  const first = items[0];
+  const label = first?.albumName
+    ? `${first.name} in ${first.albumName}`
+    : (first?.name || 'New media');
+  const message = count === 1
+    ? `New in the vault: ${label}`
+    : `${count} new items in the vault (latest: ${label})`;
+
+  showPlayerToast(message, { ms: 10000 });
+
+  if (alertsEnabled && canUseSystemNotifications() && document.hidden) {
+    try {
+      const n = new Notification('Media Vault', {
+        body: message,
+        tag: 'media-vault-new',
+      });
+      n.onclick = () => {
+        window.focus();
+        n.close();
+      };
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+async function checkForUpdates({ initial = false } = {}) {
+  if (Date.now() < suppressUpdateUntil) return;
+  try {
+    const r = await fetch('/api/updates');
+    if (!r.ok) return;
+    const body = await r.json();
+    const seen = localStorage.getItem(SEEN_KEY) || '';
+    if (initial || !seen) {
+      if (body.latestAt) localStorage.setItem(SEEN_KEY, body.latestAt);
+      return;
+    }
+    if (!body.latestAt || body.latestAt <= seen) return;
+
+    const fresh = (body.newest || []).filter((item) => item.createdAt > seen);
+    localStorage.setItem(SEEN_KEY, body.latestAt);
+    if (!fresh.length) return;
+
+    if (alertsEnabled) notifyNewMedia(fresh);
+    // Quietly refresh library so guests see new tiles.
+    await loadAlbums().catch(() => {});
+    const mediaRes = await fetch('/api/media');
+    if (mediaRes.ok) {
+      mediaItems = await mediaRes.json();
+      renderLibrary();
+    }
+  } catch {
+    /* ignore transient network errors */
+  }
+}
+
+function startUpdateWatcher() {
+  if (updateTimer) return;
+  checkForUpdates({ initial: true });
+  updateTimer = setInterval(() => checkForUpdates(), 20000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) checkForUpdates();
+  });
 }
 
 async function loadSettings() {
@@ -1354,6 +1492,13 @@ copySheet.addEventListener('click', (e) => {
 
 initTheme();
 bindUploadSheet();
+syncNotifyButton();
+if (notifyBtn) {
+  notifyBtn.addEventListener('click', () => {
+    if (alertsEnabled) disableAlerts();
+    else enableAlerts();
+  });
+}
 loadSettings().then(() => load()).catch((e) => {
   gallery.innerHTML = `<p class="loading-msg">${e.message}</p>`;
   libraryCount.textContent = '';

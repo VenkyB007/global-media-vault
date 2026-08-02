@@ -202,6 +202,11 @@ h1 {
   justify-content: center;
 }
 
+.notify-btn.is-on {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
 .access-pill {
   display: inline-flex;
   align-items: center;
@@ -1752,7 +1757,8 @@ html[data-resolved="dark"] .vote-btn.is-active[data-vote="dislike"] {
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
   border: 1px solid rgba(255, 255, 255, 0.1);
   opacity: 0;
-  pointer-events: none;
+  pointer-events: auto;
+  cursor: pointer;
   transition: opacity 180ms var(--ease), transform 180ms var(--ease);
 }
 

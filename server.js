@@ -15,6 +15,7 @@ const DB = path.join(DATA, 'media.json');
 const ALBUMS_DB = path.join(DATA, 'albums.json');
 const SETTINGS = path.join(DATA, 'settings.json');
 const ENGAGEMENT = path.join(DATA, 'engagement.json');
+const KNOWN_MOVIES = path.join(DATA, 'known-movies.json');
 const ALLOWLIST = path.join(ROOT, 'allowed-ips.json');
 const ADMINLIST = path.join(ROOT, 'admin-ips.json');
 const PORT = Number(process.env.PORT || 3000);
@@ -239,6 +240,152 @@ async function pruneMissingUploads() {
 async function allMedia() {
   const settings = await getSettings();
   return [...await folderItems(settings.sharedFolder), ...await pruneMissingUploads()];
+}
+
+async function getKnownMovies() {
+  try { return JSON.parse(await fsp.readFile(KNOWN_MOVIES, 'utf8')); }
+  catch { return { ids: [], seeded: false }; }
+}
+
+async function saveKnownMovies(data) {
+  await fsp.writeFile(KNOWN_MOVIES, JSON.stringify(data, null, 2) + '\n');
+}
+
+function movieDisplayName(item) {
+  const parsed = parseMovieName(item.name);
+  if (parsed?.title) return parsed.year ? `${parsed.title} (${parsed.year})` : parsed.title;
+  return path.basename(item.name, path.extname(item.name));
+}
+
+async function sendMovieEmails(notify, movies) {
+  const to = (Array.isArray(notify.to) ? notify.to : String(notify.to || '').split(','))
+    .map((s) => String(s).trim())
+    .filter(Boolean);
+  if (!to.length) {
+    console.warn('notifyEmail.to is empty — skipping movie email.');
+    return;
+  }
+
+  const titles = movies.map(movieDisplayName);
+  const subject = movies.length === 1
+    ? `New movie: ${titles[0]}`
+    : `${movies.length} new movies in Media Vault`;
+  const vaultUrl = notify.vaultUrl || `http://127.0.0.1:${PORT}`;
+  const text = [
+    movies.length === 1 ? 'A new movie was added to Media Vault:' : 'New movies were added to Media Vault:',
+    '',
+    ...titles.map((t) => `• ${t}`),
+    '',
+    `Open the vault: ${vaultUrl}`,
+  ].join('\n');
+  const html = `
+    <p>${movies.length === 1 ? 'A new movie was added to Media Vault:' : 'New movies were added to Media Vault:'}</p>
+    <ul>${titles.map((t) => `<li>${t.replace(/</g, '&lt;')}</li>`).join('')}</ul>
+    <p><a href="${vaultUrl}">Open Media Vault</a></p>
+  `;
+
+  const resendApiKey = process.env.RESEND_API_KEY || notify.resendApiKey || '';
+  // Prefer Resend HTTP API when configured (no SMTP ports needed).
+  if (resendApiKey) {
+    const r = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${resendApiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: notify.from || 'Media Vault <onboarding@resend.dev>',
+        to,
+        subject,
+        text,
+        html,
+      }),
+    });
+    if (!r.ok) {
+      const body = await r.text();
+      throw new Error(`Resend failed (${r.status}): ${body}`);
+    }
+    console.log(`Movie email sent via Resend to ${to.join(', ')}`);
+    return;
+  }
+
+  const smtp = notify.smtp || {};
+  const smtpUser = process.env.SMTP_USER || smtp.user || '';
+  // Prefer env; fall back to settings.json if you choose to keep it there.
+  const smtpPass = process.env.SMTP_PASS || process.env.SMTP_PASSWORD || smtp.pass || '';
+  if (!smtp.host || !smtpUser || !smtpPass) {
+    console.warn('notifyEmail enabled but no SMTP password found (SMTP_PASS env or smtp.pass in settings).');
+    return;
+  }
+
+  let nodemailer;
+  try {
+    nodemailer = require('nodemailer');
+  } catch {
+    throw new Error('nodemailer is required for SMTP. Run: npm install');
+  }
+
+  const transporter = nodemailer.createTransport({
+    host: smtp.host,
+    port: Number(smtp.port || 587),
+    secure: Boolean(smtp.secure),
+    auth: { user: smtpUser, pass: smtpPass },
+  });
+
+  await transporter.sendMail({
+    from: notify.from || smtpUser,
+    to: to.join(', '),
+    subject,
+    text,
+    html,
+  });
+  console.log(`Movie email sent via SMTP to ${to.join(', ')}`);
+}
+
+async function checkNewMoviesAndNotify() {
+  try {
+    const settings = await getSettings();
+    const folder = settings.sharedFolder;
+    if (!folder) return;
+
+    const movies = await folderItems(folder);
+    const known = await getKnownMovies();
+    const currentIds = movies.map((item) => item.id);
+
+    // First run: remember current library without emailing everyone.
+    if (!known.seeded) {
+      await saveKnownMovies({ ids: currentIds, seeded: true });
+      console.log(`Movie email watcher seeded with ${currentIds.length} existing movie(s).`);
+      return;
+    }
+
+    const knownSet = new Set(known.ids || []);
+    const fresh = movies.filter((item) => !knownSet.has(item.id));
+
+    if (!fresh.length) {
+      await saveKnownMovies({ ids: currentIds, seeded: true });
+      return;
+    }
+
+    const notify = settings.notifyEmail || {};
+    if (!notify.enabled) {
+      console.log(`Detected ${fresh.length} new movie(s); email notify is disabled in settings.`);
+      await saveKnownMovies({ ids: currentIds, seeded: true });
+      return;
+    }
+
+    await sendMovieEmails(notify, fresh);
+    await saveKnownMovies({ ids: currentIds, seeded: true });
+  } catch (error) {
+    console.warn(`Movie email notify failed: ${error.message}`);
+  }
+}
+
+function startMovieEmailWatcher() {
+  const minutes = Number(process.env.MOVIE_NOTIFY_MINUTES || 2);
+  const ms = Math.max(1, minutes) * 60 * 1000;
+  checkNewMoviesAndNotify().catch(() => {});
+  setInterval(() => checkNewMoviesAndNotify().catch(() => {}), ms);
 }
 
 function cleanTitle(value) {
@@ -892,6 +1039,26 @@ async function route(req, res) {
     }
     return send(res, 200, await Promise.all(list.map((item) => publicMediaItem(item, ip))));
   }
+  if (req.method === 'GET' && url.pathname === '/api/updates') {
+    const list = await allMedia();
+    let latestAt = '';
+    for (const item of list) {
+      const at = item.createdAt || '';
+      if (at > latestAt) latestAt = at;
+    }
+    const newest = [...list]
+      .filter((item) => item.createdAt)
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+      .slice(0, 8)
+      .map((item) => ({
+        id: item.id,
+        name: item.movieTitle || item.name,
+        albumName: item.albumName || null,
+        createdAt: item.createdAt,
+        source: item.source === 'folder' ? 'folder' : 'upload',
+      }));
+    return send(res, 200, { latestAt, count: list.length, newest });
+  }
   if (req.method === 'GET' && url.pathname === '/api/albums') {
     return send(res, 200, await albumStats());
   }
@@ -962,6 +1129,7 @@ async function route(req, res) {
       ...current,
       sharedFolder: folder ? path.resolve(folder) : '',
       tmdbApiKey: current.tmdbApiKey || '',
+      notifyEmail: body.notifyEmail !== undefined ? body.notifyEmail : current.notifyEmail,
     });
     return send(res, 200, await getSettings());
   }
@@ -973,5 +1141,8 @@ async function route(req, res) {
 }
 ensureData().then(async () => {
   await hasFfmpeg();
-  http.createServer((req, res) => route(req, res).catch(error => { console.error(error); send(res, 400, { error: error.message || 'Request failed.' }); })).listen(PORT, HOST, () => console.log(`Global Media Vault listening on ${HOST}:${PORT}`));
+  http.createServer((req, res) => route(req, res).catch(error => { console.error(error); send(res, 400, { error: error.message || 'Request failed.' }); })).listen(PORT, HOST, () => {
+    console.log(`Global Media Vault listening on ${HOST}:${PORT}`);
+    startMovieEmailWatcher();
+  });
 });

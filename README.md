@@ -28,8 +28,46 @@ $env:PORT = "3000"
 $env:MAX_UPLOAD_MB = "250"
 $env:TRUST_PROXY = "false"
 $env:HOST = "0.0.0.0"
+$env:MOVIE_NOTIFY_MINUTES = "2"
 node server.js
 ```
+
+## Email when a new movie is added
+
+Only **shared-folder movies** (e.g. files dropped into `D:\Movies`) trigger email — not phone photo uploads.
+
+1. Edit `data/settings.json` and set `notifyEmail` (see `data/settings.example.json`).
+2. Use either **Gmail SMTP** (app password) or a **Resend** API key.
+3. Set `vaultUrl` to the link guests open (e.g. `http://100.104.221.113:3000`).
+4. Restart the server. Existing movies are remembered once so you are not spammed on first start; only **new** files email guests.
+
+Example (Gmail) — keep the app password **out of** `settings.json`:
+
+```json
+"notifyEmail": {
+  "enabled": true,
+  "to": ["friend@example.com"],
+  "from": "Media Vault <you@gmail.com>",
+  "vaultUrl": "http://100.104.221.113:3000",
+  "smtp": {
+    "host": "smtp.gmail.com",
+    "port": 587,
+    "secure": false,
+    "user": "you@gmail.com"
+  }
+}
+```
+
+Then start the server with the secret in the environment:
+
+```powershell
+$env:SMTP_PASS = "your-16-char-app-password"
+# optional: $env:SMTP_USER = "you@gmail.com"
+# optional: $env:RESEND_API_KEY = "re_..."
+node server.js
+```
+
+`SMTP_PASS` (or `SMTP_PASSWORD`) is read from the environment only — never from the JSON file.
 
 ## Publish it safely to the internet
 
