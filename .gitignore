@@ -1,0 +1,11 @@
+node_modules/
+data/uploads/
+data/media.json
+data/albums.json
+data/engagement.json
+data/settings.json
+data/thumbs/
+.env
+allowed-ips.json
+admin-ips.json
+*.log

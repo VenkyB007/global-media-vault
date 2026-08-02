@@ -1,0 +1,10 @@
+{
+  "name": "global-media-vault",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Self-hosted, IP-allowlisted media sharing service",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  }
+}
