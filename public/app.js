@@ -14,6 +14,18 @@ const status = document.querySelector('#status');
 const folderForm = document.querySelector('#folder-form');
 const folderPath = document.querySelector('#folder-path');
 const folderStatus = document.querySelector('#folder-status');
+const notifyForm = document.querySelector('#notify-form');
+const notifyStatus = document.querySelector('#notify-status');
+const notifyEnabled = document.querySelector('#notify-enabled');
+const notifyTo = document.querySelector('#notify-to');
+const notifyFrom = document.querySelector('#notify-from');
+const notifyVaultUrl = document.querySelector('#notify-vault-url');
+const notifySmtpHost = document.querySelector('#notify-smtp-host');
+const notifySmtpPort = document.querySelector('#notify-smtp-port');
+const notifySmtpSecure = document.querySelector('#notify-smtp-secure');
+const notifySmtpUser = document.querySelector('#notify-smtp-user');
+const notifySmtpPass = document.querySelector('#notify-smtp-pass');
+const notifyPassHint = document.querySelector('#notify-pass-hint');
 const libraryCount = document.querySelector('#library-count');
 const alphaIndex = document.querySelector('#alpha-index');
 const playerSheet = document.querySelector('#player-sheet');
@@ -30,6 +42,21 @@ const copyLinkBtn = document.querySelector('#copy-link-btn');
 const closeCopySheet = document.querySelector('#close-copy-sheet');
 const notifyBtn = document.querySelector('#notify-btn');
 const themeColorMeta = document.querySelector('#theme-color-meta');
+const selectionBar = document.querySelector('#selection-bar');
+const selectAllCheckbox = document.querySelector('#select-all');
+const selectionCount = document.querySelector('#selection-count');
+const downloadSelectedBtn = document.querySelector('#download-selected');
+const clearSelectionBtn = document.querySelector('#clear-selection');
+const downloadSheet = document.querySelector('#download-sheet');
+const downloadSheetCount = document.querySelector('#download-sheet-count');
+const closeDownloadSheet = document.querySelector('#close-download-sheet');
+const downloadAsZipBtn = document.querySelector('#download-as-zip');
+const downloadIndividualBtn = document.querySelector('#download-individual');
+const allowlistForm = document.querySelector('#allowlist-form');
+const allowlistIps = document.querySelector('#allowlist-ips');
+const allowlistStatus = document.querySelector('#allowlist-status');
+const allowlistYourIp = document.querySelector('#allowlist-your-ip');
+const allowlistAddMine = document.querySelector('#allowlist-add-mine');
 
 const THEME_KEY = 'media-vault-theme';
 const PLAYER_KEY = 'media-vault-preferred-player';
@@ -51,6 +78,9 @@ let isHost = false;
 let updateTimer = 0;
 let alertsEnabled = localStorage.getItem(ALERTS_KEY) === '1';
 let suppressUpdateUntil = 0;
+const selectedIds = new Set();
+let pendingDownloadItems = [];
+let myIp = '';
 
 const fmt = (n) => (n < 1024 * 1024
   ? `${Math.ceil(n / 1024)} KB`
@@ -362,7 +392,7 @@ async function runPlayerAction(opt, absolute, name) {
 
   if (opt.action === 'download') {
     const a = document.createElement('a');
-    a.href = absolute;
+    a.href = `${absolute}?download=1`;
     a.download = name;
     a.rel = 'noopener';
     document.body.append(a);
@@ -435,7 +465,7 @@ function openPlayerSheet(url, name, mime) {
   else playerSheet.setAttribute('open', '');
 }
 
-function externalActions(url, name, mime) {
+function externalActions(url, name, mime, { allowDownload = true } = {}) {
   const wrap = document.createElement('div');
   wrap.className = 'external-links';
 
@@ -463,12 +493,14 @@ function externalActions(url, name, mime) {
   choose.addEventListener('click', () => openPlayerSheet(url, name, mime));
   wrap.append(choose);
 
-  const dl = document.createElement('a');
-  dl.href = url;
-  dl.download = name;
-  dl.className = 'dl-link';
-  dl.textContent = 'Download';
-  wrap.append(dl);
+  if (allowDownload) {
+    const dl = document.createElement('a');
+    dl.href = `${url}?download=1`;
+    dl.download = name;
+    dl.className = 'dl-link';
+    dl.textContent = 'Download';
+    wrap.append(dl);
+  }
 
   return wrap;
 }
@@ -598,7 +630,7 @@ function openLightbox(item) {
   lightboxImg.src = viewUrl;
   lightboxImg.alt = item.name || 'Photo';
   lightboxCaption.textContent = item.name || '';
-  lightboxDownload.href = mediaUrl;
+  lightboxDownload.href = `${mediaUrl}?download=1`;
   lightboxDownload.setAttribute('download', item.name || 'photo');
   lightboxDownload.hidden = false;
 
@@ -634,6 +666,8 @@ function imagePreview(item) {
 }
 
 function preview(item) {
+  const url = `/media/${item.id}`;
+
   if (item.mime.startsWith('image/')) {
     return imagePreview(item);
   }
@@ -657,6 +691,159 @@ function preview(item) {
   a.className = 'doc-link';
   a.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M4 1.5A1.5 1.5 0 0 0 2.5 3v10A1.5 1.5 0 0 0 4 14.5h8a1.5 1.5 0 0 0 1.5-1.5V5.207L9.793 1.5H4Zm5.5.707L12.793 5H10a.5.5 0 0 1-.5-.5V2.207Z"/></svg> Open PDF';
   return a;
+}
+
+function isDownloadable(_item) {
+  return true;
+}
+
+function isBulkDownloadable(item) {
+  return item.source !== 'folder';
+}
+
+function canBulkSelect() {
+  return activeAlbum !== 'all' && activeAlbum !== 'movies';
+}
+
+function selectableItems(list = filteredItems()) {
+  return list.filter(isBulkDownloadable);
+}
+
+function currentFolderLabel() {
+  if (activeAlbum === 'general') return 'uploads';
+  const album = albumItems.find((a) => a.id === activeAlbum);
+  return album?.name || 'media-vault';
+}
+
+function clearSelection() {
+  selectedIds.clear();
+  updateSelectionBar();
+  document.querySelectorAll('.tile.is-selected').forEach((tile) => {
+    tile.classList.remove('is-selected');
+    const cb = tile.querySelector('.tile-select');
+    if (cb) cb.checked = false;
+  });
+}
+
+function updateSelectionBar() {
+  if (!selectionBar) return;
+  const show = canBulkSelect();
+  selectionBar.hidden = !show;
+  if (!show) {
+    selectedIds.clear();
+    return;
+  }
+
+  const visible = selectableItems();
+  const count = selectedIds.size;
+  if (selectionCount) selectionCount.textContent = `${count} selected`;
+  if (downloadSelectedBtn) downloadSelectedBtn.disabled = count === 0;
+
+  if (selectAllCheckbox) {
+    const allSelected = visible.length > 0 && visible.every((item) => selectedIds.has(item.id));
+    const someSelected = visible.some((item) => selectedIds.has(item.id));
+    selectAllCheckbox.checked = allSelected;
+    selectAllCheckbox.indeterminate = !allSelected && someSelected;
+  }
+}
+
+function triggerFileDownload(item) {
+  const a = document.createElement('a');
+  a.href = `/media/${item.id}?download=1`;
+  a.download = item.name || 'download';
+  a.rel = 'noopener';
+  document.body.append(a);
+  a.click();
+  a.remove();
+}
+
+async function downloadIndividually(items) {
+  for (let i = 0; i < items.length; i += 1) {
+    triggerFileDownload(items[i]);
+    if (i < items.length - 1) {
+      await new Promise((resolve) => { setTimeout(resolve, 350); });
+    }
+  }
+}
+
+async function downloadAsZip(items, zipName) {
+  const r = await fetch('/api/download/zip', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      ids: items.map((item) => item.id),
+      name: zipName,
+    }),
+  });
+  if (!r.ok) {
+    const body = await r.json().catch(() => ({}));
+    throw new Error(body.error || 'ZIP download failed.');
+  }
+  const blob = await r.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${zipName.replace(/\s+/g, '-')}.zip`;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function closeDownloadDialog() {
+  if (typeof downloadSheet.close === 'function') downloadSheet.close();
+  else downloadSheet.removeAttribute('open');
+  pendingDownloadItems = [];
+}
+
+function openDownloadDialog(items) {
+  if (!items.length) return;
+  pendingDownloadItems = items;
+  downloadSheetCount.textContent = items.length === 1
+    ? items[0].name
+    : `${items.length} files from ${currentFolderLabel()}`;
+  if (typeof downloadSheet.showModal === 'function') downloadSheet.showModal();
+  else downloadSheet.setAttribute('open', '');
+}
+
+function addTileDownload(tile, item) {
+  if (!isDownloadable(item)) return;
+  if (tile.querySelector('.external-links .dl-link')) return;
+
+  let actions = tile.querySelector('.tile-actions');
+  if (!actions) {
+    actions = document.createElement('div');
+    actions.className = 'tile-actions';
+    tile.querySelector('.preview').after(actions);
+  }
+  if (actions.querySelector('.tile-dl-btn')) return;
+
+  const dl = document.createElement('a');
+  dl.href = `/media/${item.id}?download=1`;
+  dl.download = item.name || 'download';
+  dl.className = 'dl-link tile-dl-btn';
+  dl.textContent = 'Download';
+  dl.addEventListener('click', (e) => e.stopPropagation());
+  actions.append(dl);
+}
+
+function addTileSelect(tile, item) {
+  if (!canBulkSelect() || !isBulkDownloadable(item)) return;
+
+  const cb = document.createElement('input');
+  cb.type = 'checkbox';
+  cb.className = 'tile-select';
+  cb.checked = selectedIds.has(item.id);
+  cb.setAttribute('aria-label', `Select ${displayTitle(item) || item.name}`);
+  tile.classList.toggle('is-selected', cb.checked);
+  cb.addEventListener('click', (e) => e.stopPropagation());
+  cb.addEventListener('change', () => {
+    if (cb.checked) selectedIds.add(item.id);
+    else selectedIds.delete(item.id);
+    tile.classList.toggle('is-selected', cb.checked);
+    updateSelectionBar();
+  });
+  tile.append(cb);
 }
 
 function displayTitle(item) {
@@ -750,6 +937,7 @@ function buildAlbumRail() {
     btn.setAttribute('aria-pressed', String(chip.id === activeAlbum));
     btn.innerHTML = `<span class="album-chip-name">${escapeHtml(chip.label)}</span><span class="album-chip-count">${chip.count}</span>`;
     btn.addEventListener('click', () => {
+      if (activeAlbum !== chip.id) clearSelection();
       activeAlbum = chip.id;
       localStorage.setItem(ALBUM_KEY, chip.id);
       renderLibrary();
@@ -814,6 +1002,7 @@ function renderLibrary() {
   gallery.innerHTML = '';
   buildAlbumRail();
   buildAlphaIndex();
+  updateSelectionBar();
 
   const total = mediaItems.length;
   if (!total) {
@@ -914,6 +1103,7 @@ function engagementBar(item) {
 function mountItem(item, index) {
   const card = document.querySelector('#card').content.cloneNode(true);
   const tile = card.querySelector('.tile');
+  tile.dataset.itemId = item.id;
   tile.style.animationDelay = `${Math.min(index, 12) * 40}ms`;
 
   if (item.thumbStyle === 'poster' || item.movieTitle) tile.classList.add('tile--poster');
@@ -925,9 +1115,18 @@ function mountItem(item, index) {
     tile.classList.add('tile--external');
     const actions = document.createElement('div');
     actions.className = 'tile-actions';
-    actions.append(externalActions(previewEl.dataset.url, previewEl.dataset.name, previewEl.dataset.mime));
+    actions.append(externalActions(
+      previewEl.dataset.url,
+      previewEl.dataset.name,
+      previewEl.dataset.mime,
+      { allowDownload: isDownloadable(item) },
+    ));
     tile.querySelector('.preview').after(actions);
+  } else {
+    addTileDownload(tile, item);
   }
+
+  addTileSelect(tile, item);
 
   tile.querySelector('.name').textContent = displayTitle(item);
   tile.querySelector('.name').title = item.name;
@@ -1341,12 +1540,62 @@ function startUpdateWatcher() {
   });
 }
 
+function fillAllowlistForm(data) {
+  if (!allowlistIps) return;
+  const ips = Array.isArray(data?.ips) ? data.ips : [];
+  allowlistIps.value = ips.join('\n');
+  myIp = data?.yourIp || myIp || '';
+  if (allowlistYourIp) {
+    allowlistYourIp.hidden = !myIp;
+    allowlistYourIp.textContent = myIp
+      ? `Your IP right now: ${myIp}`
+      : '';
+  }
+}
+
+function allowlistHasIp(ip) {
+  if (!ip || !allowlistIps) return false;
+  return allowlistIps.value
+    .split(/[\n,;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .includes(ip);
+}
+
+async function loadAllowlist() {
+  const r = await fetch('/api/allowlist');
+  if (!r.ok) return;
+  fillAllowlistForm(await r.json());
+}
+
+function fillNotifyForm(settings) {
+  const n = settings.notifyEmail || {};
+  const smtp = n.smtp || {};
+  notifyEnabled.checked = Boolean(n.enabled);
+  notifyTo.value = Array.isArray(n.to) ? n.to.join('\n') : String(n.to || '');
+  notifyFrom.value = n.from || '';
+  notifyVaultUrl.value = n.vaultUrl || '';
+  notifySmtpHost.value = smtp.host || '';
+  notifySmtpPort.value = smtp.port != null && smtp.port !== '' ? smtp.port : '';
+  notifySmtpSecure.checked = Boolean(smtp.secure);
+  notifySmtpUser.value = smtp.user || '';
+  notifySmtpPass.value = '';
+  notifySmtpPass.placeholder = smtp.hasPass ? 'Saved — leave blank to keep' : 'App password';
+  if (notifyPassHint) {
+    notifyPassHint.hidden = !smtp.hasPass;
+    notifyPassHint.textContent = smtp.hasPass
+      ? 'Password on file. Leave blank to keep it.'
+      : '';
+  }
+}
+
 async function loadSettings() {
   const w = await fetch('/api/whoami');
   if (!w.ok) return;
   const me = await w.json();
   isAdmin = Boolean(me.admin);
   isHost = Boolean(me.host);
+  myIp = me.ip || '';
   document.body.classList.toggle('is-admin', isAdmin);
   document.body.classList.toggle('is-host', isHost);
 
@@ -1376,7 +1625,11 @@ async function loadSettings() {
       : 'On phones and other devices, type the vault PC path (e.g. D:\\Movies). Browse is only on the vault PC.';
   }
   const r = await fetch('/api/settings');
-  if (r.ok) folderPath.value = (await r.json()).sharedFolder || '';
+  if (!r.ok) return;
+  const settings = await r.json();
+  folderPath.value = settings.sharedFolder || '';
+  fillNotifyForm(settings);
+  await loadAllowlist().catch(() => {});
 }
 
 folderForm.addEventListener('submit', async (e) => {
@@ -1399,6 +1652,73 @@ folderForm.addEventListener('submit', async (e) => {
   );
   load();
 });
+
+notifyForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  setStatus(notifyStatus, 'Saving…');
+  const payload = {
+    notifyEmail: {
+      enabled: notifyEnabled.checked,
+      to: notifyTo.value,
+      from: notifyFrom.value.trim(),
+      vaultUrl: notifyVaultUrl.value.trim(),
+      smtp: {
+        host: notifySmtpHost.value.trim(),
+        port: Number(notifySmtpPort.value || 587),
+        secure: notifySmtpSecure.checked,
+        user: notifySmtpUser.value.trim(),
+        pass: notifySmtpPass.value,
+      },
+    },
+  };
+  const r = await fetch('/api/settings', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const body = await r.json();
+  if (!r.ok) {
+    setStatus(notifyStatus, body.error || 'Could not save.', 'error');
+    return;
+  }
+  fillNotifyForm(body);
+  setStatus(notifyStatus, 'Email settings saved.', 'ok');
+});
+
+if (allowlistAddMine) {
+  allowlistAddMine.addEventListener('click', () => {
+    if (!myIp) {
+      setStatus(allowlistStatus, 'Could not detect your IP yet. Refresh and try again.', 'error');
+      return;
+    }
+    if (allowlistHasIp(myIp)) {
+      setStatus(allowlistStatus, `${myIp} is already listed.`, 'ok');
+      return;
+    }
+    const current = allowlistIps.value.trim();
+    allowlistIps.value = current ? `${current}\n${myIp}` : myIp;
+    setStatus(allowlistStatus, `Added ${myIp}. Click Save allowlist to apply.`, 'ok');
+  });
+}
+
+if (allowlistForm) {
+  allowlistForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    setStatus(allowlistStatus, 'Saving…');
+    const r = await fetch('/api/allowlist', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ips: allowlistIps.value }),
+    });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      setStatus(allowlistStatus, body.error || 'Could not save allowlist.', 'error');
+      return;
+    }
+    fillAllowlistForm(body);
+    setStatus(allowlistStatus, `Saved ${body.ips.length} allowlisted IP${body.ips.length === 1 ? '' : 's'}.`, 'ok');
+  });
+}
 
 document.querySelector('#browse-folder').addEventListener('click', async () => {
   if (!isHost) {
@@ -1489,6 +1809,81 @@ closeCopySheet.addEventListener('click', closeCopyLinkDialog);
 copySheet.addEventListener('click', (e) => {
   if (e.target === copySheet) closeCopyLinkDialog();
 });
+
+if (selectAllCheckbox) {
+  selectAllCheckbox.addEventListener('change', () => {
+    const visible = selectableItems();
+    if (selectAllCheckbox.checked) {
+      visible.forEach((item) => selectedIds.add(item.id));
+    } else {
+      visible.forEach((item) => selectedIds.delete(item.id));
+    }
+    renderLibrary();
+  });
+}
+
+if (clearSelectionBtn) {
+  clearSelectionBtn.addEventListener('click', () => {
+    clearSelection();
+    renderLibrary();
+  });
+}
+
+if (downloadSelectedBtn) {
+  downloadSelectedBtn.addEventListener('click', () => {
+    const items = mediaItems.filter((item) => selectedIds.has(item.id) && isBulkDownloadable(item));
+    if (!items.length) return;
+    openDownloadDialog(items);
+  });
+}
+
+if (closeDownloadSheet) {
+  closeDownloadSheet.addEventListener('click', closeDownloadDialog);
+}
+
+if (downloadSheet) {
+  downloadSheet.addEventListener('click', (e) => {
+    if (e.target === downloadSheet) closeDownloadDialog();
+  });
+}
+
+if (downloadAsZipBtn) {
+  downloadAsZipBtn.addEventListener('click', async () => {
+    const items = [...pendingDownloadItems];
+    if (!items.length) return;
+    downloadAsZipBtn.disabled = true;
+    downloadIndividualBtn.disabled = true;
+    try {
+      await downloadAsZip(items, currentFolderLabel());
+      closeDownloadDialog();
+      showPlayerToast(`Downloading ${items.length} file${items.length === 1 ? '' : 's'} as ZIP.`);
+    } catch (err) {
+      showPlayerToast(err.message || 'ZIP download failed.');
+    } finally {
+      downloadAsZipBtn.disabled = false;
+      downloadIndividualBtn.disabled = false;
+    }
+  });
+}
+
+if (downloadIndividualBtn) {
+  downloadIndividualBtn.addEventListener('click', async () => {
+    const items = [...pendingDownloadItems];
+    if (!items.length) return;
+    downloadAsZipBtn.disabled = true;
+    downloadIndividualBtn.disabled = true;
+    try {
+      await downloadIndividually(items);
+      closeDownloadDialog();
+      showPlayerToast(`Downloading ${items.length} file${items.length === 1 ? '' : 's'}…`);
+    } catch (err) {
+      showPlayerToast(err.message || 'Download failed.');
+    } finally {
+      downloadAsZipBtn.disabled = false;
+      downloadIndividualBtn.disabled = false;
+    }
+  });
+}
 
 initTheme();
 bindUploadSheet();

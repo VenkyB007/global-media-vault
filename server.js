@@ -5,6 +5,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const os = require('node:os');
 const { execFile } = require('node:child_process');
+const { ZipArchive } = require('archiver');
 
 const ROOT = __dirname;
 const DATA = path.join(ROOT, 'data');
@@ -21,6 +22,8 @@ const ADMINLIST = path.join(ROOT, 'admin-ips.json');
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
 const MAX_BYTES = Number(process.env.MAX_UPLOAD_MB || 250) * 1024 * 1024;
+const MAX_ZIP_BYTES = Number(process.env.MAX_ZIP_MB || 2048) * 1024 * 1024;
+const MAX_ZIP_FILES = 200;
 const TRUST_PROXY = process.env.TRUST_PROXY === 'true';
 const TMDB_API_KEY = process.env.TMDB_API_KEY || '';
 const ACCEPTED = new Set([
@@ -62,6 +65,52 @@ async function getMedia() { return JSON.parse(await fsp.readFile(DB, 'utf8')); }
 async function saveMedia(media) { await fsp.writeFile(DB, JSON.stringify(media, null, 2) + '\n'); }
 async function getAlbums() { return JSON.parse(await fsp.readFile(ALBUMS_DB, 'utf8')); }
 async function saveAlbums(albums) { await fsp.writeFile(ALBUMS_DB, JSON.stringify(albums, null, 2) + '\n'); }
+function mergeNotifyEmail(current, incoming) {
+  if (incoming === null) return undefined;
+  if (incoming === undefined) return current;
+  const cur = current && typeof current === 'object' ? current : {};
+  const next = { ...cur, ...incoming };
+  if (incoming.smtp && typeof incoming.smtp === 'object') {
+    next.smtp = { ...(cur.smtp || {}), ...incoming.smtp };
+    const pass = incoming.smtp.pass;
+    if (pass === undefined || pass === null || String(pass).trim() === '') {
+      next.smtp.pass = cur.smtp?.pass || '';
+    }
+  }
+  if (typeof incoming.to === 'string') {
+    next.to = incoming.to.split(/[\n,;]+/).map((s) => s.trim()).filter(Boolean);
+  } else if (Array.isArray(incoming.to)) {
+    next.to = incoming.to.map((s) => String(s).trim()).filter(Boolean);
+  }
+  next.enabled = Boolean(next.enabled);
+  return next;
+}
+
+function publicAdminSettings(settings) {
+  const out = { ...settings };
+  if (out.notifyEmail?.smtp) {
+    const hasPass = Boolean(out.notifyEmail.smtp.pass || process.env.SMTP_PASS || process.env.SMTP_PASSWORD);
+    out.notifyEmail = {
+      ...out.notifyEmail,
+      smtp: {
+        ...out.notifyEmail.smtp,
+        pass: '',
+        hasPass,
+      },
+    };
+  } else if (out.notifyEmail) {
+    out.notifyEmail = {
+      ...out.notifyEmail,
+      smtp: {
+        ...(out.notifyEmail.smtp || {}),
+        pass: '',
+        hasPass: Boolean(process.env.SMTP_PASS || process.env.SMTP_PASSWORD),
+      },
+    };
+  }
+  return out;
+}
+
 async function getSettings() { return JSON.parse(await fsp.readFile(SETTINGS, 'utf8')); }
 async function saveSettings(settings) { await fsp.writeFile(SETTINGS, JSON.stringify(settings, null, 2) + '\n'); }
 async function getEngagement() {
@@ -135,9 +184,60 @@ function matchesRule(ip, rule) {
 }
 function allowed(ip) {
   try {
-    const rules = JSON.parse(fs.readFileSync(ALLOWLIST, 'utf8'));
-    return Array.isArray(rules) && rules.some(rule => matchesRule(ip, rule));
+    const rules = getAllowlistSync();
+    return Array.isArray(rules) && rules.some((rule) => matchesRule(ip, rule));
   } catch { return false; }
+}
+
+function getAllowlistSync() {
+  const rules = JSON.parse(fs.readFileSync(ALLOWLIST, 'utf8'));
+  return Array.isArray(rules) ? rules.map((rule) => String(rule).trim()).filter(Boolean) : [];
+}
+
+async function getAllowlist() {
+  try {
+    return getAllowlistSync();
+  } catch {
+    return [];
+  }
+}
+
+async function saveAllowlist(rules) {
+  await fsp.writeFile(ALLOWLIST, JSON.stringify(rules, null, 2) + '\n');
+}
+
+function isValidAllowRule(rule) {
+  const value = String(rule || '').trim();
+  if (!value) return false;
+  if (/^(\d{1,3}\.){3}\d{1,3}$/.test(value)) return ipv4Number(value) !== null;
+  const cidr = value.match(/^((\d{1,3}\.){3}\d{1,3})\/(\d{1,2})$/);
+  if (cidr) {
+    const bits = Number(cidr[3]);
+    return ipv4Number(cidr[1]) !== null && bits >= 0 && bits <= 32;
+  }
+  // IPv6 / Tailscale-style addresses (and optional CIDR)
+  if (value.includes(':')) {
+    return /^[0-9a-fA-F:.]+(?:\/\d{1,3})?$/.test(value);
+  }
+  return false;
+}
+
+function parseAllowlistInput(raw) {
+  const list = Array.isArray(raw)
+    ? raw
+    : String(raw || '').split(/[\n,;]+/);
+  const rules = [];
+  const seen = new Set();
+  for (const entry of list) {
+    const rule = String(entry).trim();
+    if (!rule || seen.has(rule)) continue;
+    if (!isValidAllowRule(rule)) {
+      return { error: `Invalid IP or CIDR: ${rule}` };
+    }
+    seen.add(rule);
+    rules.push(rule);
+  }
+  return { rules };
 }
 
 function configuredAdminIps() {
@@ -237,9 +337,23 @@ async function pruneMissingUploads() {
   return kept;
 }
 
+async function pruneDeletedKnownMovies(currentIds) {
+  const known = await getKnownMovies();
+  if (!known.seeded) return;
+  const set = new Set(currentIds);
+  const before = known.ids || [];
+  const surviving = before.filter((id) => set.has(id));
+  if (surviving.length === before.length) return;
+  await saveKnownMovies({ ids: surviving, seeded: true });
+  console.log(`Pruned ${before.length - surviving.length} deleted movie(s) from known-movies.json`);
+}
+
 async function allMedia() {
   const settings = await getSettings();
-  return [...await folderItems(settings.sharedFolder), ...await pruneMissingUploads()];
+  const folder = await folderItems(settings.sharedFolder);
+  // Drop known-movies.json entries when files are deleted from the shared folder.
+  pruneDeletedKnownMovies(folder.map((item) => item.id)).catch(() => {});
+  return [...folder, ...await pruneMissingUploads()];
 }
 
 async function getKnownMovies() {
@@ -258,10 +372,10 @@ function movieDisplayName(item) {
 }
 
 async function sendMovieEmails(notify, movies) {
-  const to = (Array.isArray(notify.to) ? notify.to : String(notify.to || '').split(','))
+  const recipients = (Array.isArray(notify.to) ? notify.to : String(notify.to || '').split(','))
     .map((s) => String(s).trim())
     .filter(Boolean);
-  if (!to.length) {
+  if (!recipients.length) {
     console.warn('notifyEmail.to is empty — skipping movie email.');
     return;
   }
@@ -286,26 +400,30 @@ async function sendMovieEmails(notify, movies) {
 
   const resendApiKey = process.env.RESEND_API_KEY || notify.resendApiKey || '';
   // Prefer Resend HTTP API when configured (no SMTP ports needed).
+  // Send one message per recipient so addresses stay private.
   if (resendApiKey) {
-    const r = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${resendApiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        from: notify.from || 'Media Vault <onboarding@resend.dev>',
-        to,
-        subject,
-        text,
-        html,
-      }),
-    });
-    if (!r.ok) {
-      const body = await r.text();
-      throw new Error(`Resend failed (${r.status}): ${body}`);
+    const from = notify.from || 'Media Vault <onboarding@resend.dev>';
+    for (const to of recipients) {
+      const r = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${resendApiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from,
+          to: [to],
+          subject,
+          text,
+          html,
+        }),
+      });
+      if (!r.ok) {
+        const body = await r.text();
+        throw new Error(`Resend failed (${r.status}): ${body}`);
+      }
     }
-    console.log(`Movie email sent via Resend to ${to.join(', ')}`);
+    console.log(`Movie email sent via Resend to ${recipients.length} recipient(s)`);
     return;
   }
 
@@ -332,14 +450,17 @@ async function sendMovieEmails(notify, movies) {
     auth: { user: smtpUser, pass: smtpPass },
   });
 
-  await transporter.sendMail({
-    from: notify.from || smtpUser,
-    to: to.join(', '),
-    subject,
-    text,
-    html,
-  });
-  console.log(`Movie email sent via SMTP to ${to.join(', ')}`);
+  const from = notify.from || smtpUser;
+  for (const to of recipients) {
+    await transporter.sendMail({
+      from,
+      to,
+      subject,
+      text,
+      html,
+    });
+  }
+  console.log(`Movie email sent via SMTP to ${recipients.length} recipient(s)`);
 }
 
 async function checkNewMoviesAndNotify() {
@@ -349,8 +470,9 @@ async function checkNewMoviesAndNotify() {
     if (!folder) return;
 
     const movies = await folderItems(folder);
-    const known = await getKnownMovies();
     const currentIds = movies.map((item) => item.id);
+    const currentSet = new Set(currentIds);
+    const known = await getKnownMovies();
 
     // First run: remember current library without emailing everyone.
     if (!known.seeded) {
@@ -359,8 +481,14 @@ async function checkNewMoviesAndNotify() {
       return;
     }
 
-    const knownSet = new Set(known.ids || []);
+    // Drop references for movies removed from the shared folder.
+    const survivingKnown = (known.ids || []).filter((id) => currentSet.has(id));
+    const knownSet = new Set(survivingKnown);
     const fresh = movies.filter((item) => !knownSet.has(item.id));
+    const removed = (known.ids || []).length - survivingKnown.length;
+    if (removed > 0) {
+      console.log(`Pruned ${removed} deleted movie(s) from known-movies.json`);
+    }
 
     if (!fresh.length) {
       await saveKnownMovies({ ids: currentIds, seeded: true });
@@ -374,8 +502,14 @@ async function checkNewMoviesAndNotify() {
       return;
     }
 
-    await sendMovieEmails(notify, fresh);
-    await saveKnownMovies({ ids: currentIds, seeded: true });
+    try {
+      await sendMovieEmails(notify, fresh);
+      await saveKnownMovies({ ids: currentIds, seeded: true });
+    } catch (error) {
+      // Keep deleted IDs pruned, but leave brand-new IDs unknown so email can retry.
+      await saveKnownMovies({ ids: survivingKnown, seeded: true });
+      throw error;
+    }
   } catch (error) {
     console.warn(`Movie email notify failed: ${error.message}`);
   }
@@ -962,12 +1096,86 @@ async function upload(req, res) {
   ensureThumb(item).catch(() => {});
   send(res, 201, await publicMediaItem(item, requestIp(req)));
 }
+function safeFilename(name) {
+  return String(name || 'file').replace(/["\\]/g, '').replace(/[/\\]/g, '_').trim() || 'file';
+}
+
+function uniqueZipName(name, used) {
+  let finalName = safeFilename(name);
+  if (!used.has(finalName)) {
+    used.add(finalName);
+    return finalName;
+  }
+  const ext = path.extname(finalName);
+  const base = path.basename(finalName, ext) || 'file';
+  let i = 1;
+  while (used.has(`${base} (${i})${ext}`)) i += 1;
+  finalName = `${base} (${i})${ext}`;
+  used.add(finalName);
+  return finalName;
+}
+
+async function serveDownloadZip(req, res) {
+  const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+  const ids = Array.isArray(body.ids) ? body.ids.map(String).filter(Boolean) : [];
+  if (!ids.length) return send(res, 400, { error: 'No files selected.' });
+  if (ids.length > MAX_ZIP_FILES) {
+    return send(res, 400, { error: `Too many files (max ${MAX_ZIP_FILES}).` });
+  }
+
+  const all = await allMedia();
+  const items = [];
+  for (const id of ids) {
+    const item = all.find((x) => x.id === id);
+    if (!item) return send(res, 404, { error: 'One or more files were not found.' });
+    if (item.source === 'folder') return send(res, 403, { error: 'Movies cannot be downloaded.' });
+    items.push(item);
+  }
+
+  let totalSize = 0;
+  for (const item of items) {
+    try {
+      const stat = await fsp.stat(mediaFilePath(item));
+      totalSize += stat.size;
+    } catch {
+      return send(res, 404, { error: `File unavailable: ${item.name}` });
+    }
+  }
+  if (totalSize > MAX_ZIP_BYTES) {
+    return send(res, 413, { error: 'Selection is too large for a ZIP download.' });
+  }
+
+  const zipLabel = safeFilename(body.name || 'media-vault').replace(/\s+/g, '-');
+  const archive = new ZipArchive({ zlib: { level: 5 } });
+  archive.on('error', (err) => {
+    console.error('ZIP error:', err);
+    if (!res.headersSent) send(res, 500, { error: 'Could not create ZIP.' });
+    else res.destroy();
+  });
+
+  res.writeHead(200, {
+    'Content-Type': 'application/zip',
+    'Content-Disposition': `attachment; filename="${zipLabel}.zip"`,
+    'X-Content-Type-Options': 'nosniff',
+  });
+  archive.pipe(res);
+
+  const usedNames = new Set();
+  for (const item of items) {
+    archive.file(mediaFilePath(item), { name: uniqueZipName(item.name, usedNames) });
+  }
+  await archive.finalize();
+}
+
 async function serveMedia(req, res, id) {
   const item = (await allMedia()).find(x => x.id === id); if (!item) return send(res, 404, { error: 'Media not found.' });
   const ip = requestIp(req);
   recordView(id, ip, req.headers.range).catch(() => {});
   const file = mediaFilePath(item); let stat; try { stat = await fsp.stat(file); } catch { return send(res, 404, { error: 'Media file is unavailable.' }); }
-  const range = req.headers.range; const headers = { 'Content-Type': item.mime, 'Content-Disposition': `inline; filename="${item.name.replace(/["\\]/g, '')}"`, 'Accept-Ranges': 'bytes', 'X-Content-Type-Options': 'nosniff' };
+  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  const asAttachment = url.searchParams.get('download') === '1';
+  const disposition = asAttachment ? 'attachment' : 'inline';
+  const range = req.headers.range; const headers = { 'Content-Type': item.mime, 'Content-Disposition': `${disposition}; filename="${safeFilename(item.name)}"`, 'Accept-Ranges': 'bytes', 'X-Content-Type-Options': 'nosniff' };
   if (range) { const m = range.match(/bytes=(\d*)-(\d*)/); const start = m && m[1] ? Number(m[1]) : 0; const end = m && m[2] ? Math.min(Number(m[2]), stat.size - 1) : stat.size - 1; if (!m || start > end || end >= stat.size) return send(res, 416, 'Range Not Satisfiable', 'text/plain'); headers['Content-Range'] = `bytes ${start}-${end}/${stat.size}`; headers['Content-Length'] = end - start + 1; res.writeHead(206, headers); return fs.createReadStream(file, { start, end }).pipe(res); }
   headers['Content-Length'] = stat.size; res.writeHead(200, headers); fs.createReadStream(file).pipe(res);
 }
@@ -1101,7 +1309,33 @@ async function route(req, res) {
       ip: normalizeIp(ip),
     });
   }
-  if (req.method === 'GET' && url.pathname === '/api/settings') { if (!isAdmin(ip)) return send(res, 403, { error: 'Folder settings can only be viewed by the host admin.' }); return send(res, 200, await getSettings()); }
+  if (req.method === 'GET' && url.pathname === '/api/allowlist') {
+    if (!isAdmin(ip)) return send(res, 403, { error: 'Allowlist can only be viewed by the host admin.' });
+    return send(res, 200, { ips: await getAllowlist(), yourIp: normalizeIp(ip) });
+  }
+  if (req.method === 'PUT' && url.pathname === '/api/allowlist') {
+    if (!isAdmin(ip)) return send(res, 403, { error: 'Allowlist can only be changed by the host admin.' });
+    const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+    const parsed = parseAllowlistInput(body.ips !== undefined ? body.ips : body.allowedIps);
+    if (parsed.error) return send(res, 400, { error: parsed.error });
+    if (!parsed.rules.length) return send(res, 400, { error: 'Add at least one IP address.' });
+
+    const yourIp = normalizeIp(ip);
+    const coversSelf = parsed.rules.some((rule) => matchesRule(yourIp, rule) || matchesRule(ip, rule));
+    if (!coversSelf) {
+      return send(res, 400, {
+        error: `Your current IP (${yourIp}) is not in the list. Add it first so you do not lock yourself out.`,
+        yourIp,
+      });
+    }
+
+    await saveAllowlist(parsed.rules);
+    return send(res, 200, { ips: parsed.rules, yourIp });
+  }
+  if (req.method === 'GET' && url.pathname === '/api/settings') {
+    if (!isAdmin(ip)) return send(res, 403, { error: 'Folder settings can only be viewed by the host admin.' });
+    return send(res, 200, publicAdminSettings(await getSettings()));
+  }
   if (req.method === 'POST' && url.pathname === '/api/choose-folder') {
     if (!isAdmin(ip)) return send(res, 403, { error: 'Folder selection can only be opened by the host admin.' });
     // Never open a Windows dialog for remote devices — it would appear on the vault PC.
@@ -1122,17 +1356,25 @@ async function route(req, res) {
   }
   if (req.method === 'PUT' && url.pathname === '/api/settings') {
     if (!isAdmin(ip)) return send(res, 403, { error: 'Folder settings can only be changed by the host admin.' });
-    const body = JSON.parse((await readBody(req)).toString('utf8')); const folder = String(body.sharedFolder || '').trim();
-    if (folder) { const stat = await fsp.stat(path.resolve(folder)); if (!stat.isDirectory()) return send(res, 400, { error: 'That path is not a folder.' }); }
+    const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+    const folder = body.sharedFolder !== undefined ? String(body.sharedFolder || '').trim() : undefined;
+    if (folder) {
+      const stat = await fsp.stat(path.resolve(folder));
+      if (!stat.isDirectory()) return send(res, 400, { error: 'That path is not a folder.' });
+    }
     const current = await getSettings();
-    await saveSettings({
+    const next = {
       ...current,
-      sharedFolder: folder ? path.resolve(folder) : '',
       tmdbApiKey: current.tmdbApiKey || '',
-      notifyEmail: body.notifyEmail !== undefined ? body.notifyEmail : current.notifyEmail,
-    });
-    return send(res, 200, await getSettings());
+    };
+    if (folder !== undefined) next.sharedFolder = folder ? path.resolve(folder) : '';
+    if (body.notifyEmail !== undefined) next.notifyEmail = mergeNotifyEmail(current.notifyEmail, body.notifyEmail);
+    await saveSettings(next);
+    // Keep known-movies.json aligned after folder changes.
+    checkNewMoviesAndNotify().catch(() => {});
+    return send(res, 200, publicAdminSettings(next));
   }
+  if (req.method === 'POST' && url.pathname === '/api/download/zip') return serveDownloadZip(req, res);
   if (req.method === 'POST' && url.pathname === '/api/media') return upload(req, res);
   const thumb = url.pathname.match(/^\/thumb\/([0-9a-f-]{32,36})$/i);
   if (req.method === 'GET' && thumb) return serveThumb(req, res, thumb[1]);
@@ -1141,7 +1383,14 @@ async function route(req, res) {
 }
 ensureData().then(async () => {
   await hasFfmpeg();
-  http.createServer((req, res) => route(req, res).catch(error => { console.error(error); send(res, 400, { error: error.message || 'Request failed.' }); })).listen(PORT, HOST, () => {
+  http.createServer((req, res) => route(req, res).catch((error) => {
+    console.error(error);
+    if (res.headersSent) {
+      res.destroy();
+      return;
+    }
+    send(res, 400, { error: error.message || 'Request failed.' });
+  })).listen(PORT, HOST, () => {
     console.log(`Global Media Vault listening on ${HOST}:${PORT}`);
     startMovieEmailWatcher();
   });
