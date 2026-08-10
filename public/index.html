@@ -2,19 +2,22 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f5f5f7" id="theme-color-meta">
-  <title>Media Vault</title>
+  <title>Cinewave</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' fill='none'><g fill='none' stroke='%230071e3' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'><rect x='11.5' y='11.5' width='9' height='9' rx='2.8'/><circle cx='6.6' cy='7.2' r='2.1'/><circle cx='25.4' cy='7.2' r='2.1'/><circle cx='16' cy='26.9' r='2.1'/><path d='M8.2 8.8l3.6 3M23.8 8.8l-3.6 3M16 20.7v4.1'/></g><circle cx='16' cy='16' r='1.15' fill='%230071e3'/></svg>">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/style.css?v=allowlist1">
+  <link rel="stylesheet" href="/style.css?v=access-request1">
   <script>
     (function () {
-      var key = 'media-vault-theme';
-      var saved = localStorage.getItem(key) || 'system';
+      var key = 'cinewave-theme';
+      var saved = localStorage.getItem(key) || localStorage.getItem('media-vault-theme') || 'system';
       var dark = saved === 'dark' || (saved === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
       document.documentElement.dataset.theme = saved;
       document.documentElement.dataset.resolved = dark ? 'dark' : 'light';
@@ -40,15 +43,16 @@
           </svg>
         </div>
         <div class="brand-text">
-          <h1>Media Vault</h1>
-          <p class="tagline">A private library for people and networks you trust.</p>
+          <h1>Cinewave</h1>
+          <p class="tagline">Your private wave of cinema.</p>
         </div>
       </div>
       <div class="masthead-actions">
-        <span class="access-pill" title="Only allowlisted IPs can reach this vault">
+        <span class="access-pill" title="Only authorized guests can reach this vault">
           <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M8 1a3 3 0 0 0-3 3v2H4a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V7a1 1 0 0 0-1-1h-1V4a3 3 0 0 0-3-3Zm1.5 5h-3V4a1.5 1.5 0 1 1 3 0v2Z"/></svg>
           Allowlisted
         </span>
+        <button type="button" id="logout-btn" class="ghost logout-btn" hidden title="Sign out">Sign out</button>
         <div class="theme-switch" role="group" aria-label="Color theme">
           <button type="button" class="theme-opt" data-theme-set="light" aria-pressed="false" title="Light">
             <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M10 3.25a.75.75 0 0 1 .75.75v1.25a.75.75 0 0 1-1.5 0V4A.75.75 0 0 1 10 3.25Zm0 10a2.75 2.75 0 1 0 0-5.5 2.75 2.75 0 0 0 0 5.5ZM4.4 5.46a.75.75 0 0 1 1.06 0l.88.88a.75.75 0 1 1-1.06 1.06l-.88-.88a.75.75 0 0 1 0-1.06Zm9.26 9.26a.75.75 0 0 1 1.06 0l.88.88a.75.75 0 1 1-1.06 1.06l-.88-.88a.75.75 0 0 1 0-1.06ZM3.25 10a.75.75 0 0 1 .75-.75h1.25a.75.75 0 0 1 0 1.5H4A.75.75 0 0 1 3.25 10Zm10 0a.75.75 0 0 1 .75-.75H15a.75.75 0 0 1 0 1.5h-1.25a.75.75 0 0 1-.75-.75Zm-8.85 4.72a.75.75 0 0 1 0-1.06l.88-.88a.75.75 0 1 1 1.06 1.06l-.88.88a.75.75 0 0 1-1.06 0Zm9.26-9.26a.75.75 0 0 1 0-1.06l.88-.88a.75.75 0 1 1 1.06 1.06l-.88.88a.75.75 0 0 1-1.06 0ZM10 14.75a.75.75 0 0 1 .75.75v1.25a.75.75 0 0 1-1.5 0V15.5a.75.75 0 0 1 .75-.75Z"/></svg>
@@ -68,17 +72,13 @@
           Alerts
         </button>
         <button type="button" id="open-upload" class="primary masthead-upload">Upload</button>
-        <button type="button" id="refresh" class="ghost" aria-label="Refresh library">
-          <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M4.5 3.5a.75.75 0 0 1 .75.75V6.1A6.5 6.5 0 1 1 3.5 10a.75.75 0 0 1 1.5 0 5 5 0 1 0 1.35-3.4H9.25a.75.75 0 0 1 0 1.5h-4a.75.75 0 0 1-.75-.75v-4a.75.75 0 0 1 .75-.75Z"/></svg>
-          Refresh
-        </button>
       </div>
     </header>
 
     <section class="folder" id="folder-section" hidden>
-      <details class="folder-details">
+      <details class="folder-details" id="folder-panel" hidden>
         <summary class="folder-summary">
-          <span>Admin · share a PC folder</span>
+          <span>Share a PC folder</span>
           <small>Optional — for Movies on this computer, not phone uploads</small>
         </summary>
         <div class="folder-intro">
@@ -98,9 +98,9 @@
         </form>
       </details>
 
-      <details class="folder-details notify-details">
+      <details class="folder-details notify-details" id="email-panel" hidden>
         <summary class="folder-summary">
-          <span>Admin · movie email alerts</span>
+          <span>Movie email alerts</span>
           <small>Email members when a new file appears in the shared Movies folder</small>
         </summary>
         <form id="notify-form" class="notify-form">
@@ -130,11 +130,11 @@
                 <div class="settings-card">
                   <label class="settings-row">
                     <span class="settings-row-title">From</span>
-                    <input id="notify-from" name="from" placeholder="Media Vault &lt;you@gmail.com&gt;" autocomplete="off">
+                    <input id="notify-from" name="from" placeholder="Cinewave &lt;you@gmail.com&gt;" autocomplete="off">
                   </label>
                   <label class="settings-row">
                     <span class="settings-row-title">Vault link</span>
-                    <input id="notify-vault-url" name="vaultUrl" placeholder="http://100.x.x.x:3000" autocomplete="off" inputmode="url">
+                    <input id="notify-vault-url" name="vaultUrl" placeholder="https://vault.example.com" autocomplete="off" inputmode="url">
                   </label>
                 </div>
               </div>
@@ -178,29 +178,178 @@
         </form>
       </details>
 
-      <details class="folder-details allowlist-details">
+      <details class="folder-details access-details" id="access-panel" hidden>
         <summary class="folder-summary">
-          <span>Admin · allowlisted IPs</span>
-          <small>Who can open Media Vault on your network</small>
+          <span>Manage Access</span>
+          <small>Admins, guests, and temporary feature grants</small>
         </summary>
-        <form id="allowlist-form" class="allowlist-form">
+        <div class="access-intro">
+          <p id="access-intro-copy">Superadmin promotes guests to Admin and sets permanent feature grants. Admins manage Guests and can grant features for 1–24 hours.</p>
+        </div>
+        <div id="access-admin-section" class="access-role-section" hidden>
           <div class="settings-group">
-            <h3 class="settings-label">Guest access</h3>
-            <div class="settings-card">
-              <label class="settings-row settings-row-stack">
-                <span class="settings-row-title">Allowed IPs</span>
-                <textarea id="allowlist-ips" name="ips" rows="10" placeholder="127.0.0.1&#10;100.x.x.x&#10;100.64.0.0/10" autocomplete="off" spellcheck="false"></textarea>
-                <small class="field-hint">One IP or CIDR per line. Your current IP must stay on the list.</small>
-              </label>
+            <h3 class="settings-label">Admin</h3>
+            <div class="settings-card access-card">
+              <div class="access-toolbar">
+                <span class="access-toolbar-title" id="access-admin-title">Admin IPs</span>
+                <button type="button" class="secondary access-add-btn" id="access-add-admin">+ Add</button>
+              </div>
+              <div id="access-admin-ips" class="access-ip-list"></div>
+              <div id="access-admin-picker" class="access-picker" hidden></div>
+              <div id="access-admin-grants" class="access-grants"></div>
             </div>
-            <p class="settings-footnote" id="allowlist-your-ip" hidden></p>
           </div>
+        </div>
+        <div id="access-guest-section" class="access-role-section" hidden>
+          <div class="settings-group">
+            <h3 class="settings-label">Guest</h3>
+            <div class="settings-card access-card">
+              <div class="access-toolbar">
+                <span class="access-toolbar-title" id="access-pending-title">Pending requests</span>
+              </div>
+              <div id="access-pending-list" class="access-pending-list"></div>
+              <div class="access-toolbar">
+                <span class="access-toolbar-title" id="access-guest-title">Guest emails</span>
+                <button type="button" class="secondary access-add-btn" id="access-add-guest">+ Add</button>
+              </div>
+              <div id="access-guest-ips" class="access-ip-list"></div>
+              <div id="access-guest-add-form" class="access-add-form" hidden>
+                <input id="access-guest-ip-input" type="text" placeholder="100.x.x.x" autocomplete="off" spellcheck="false">
+                <button type="button" class="primary" id="access-guest-ip-save">Add guest</button>
+                <button type="button" class="ghost" id="access-guest-ip-cancel">Cancel</button>
+              </div>
+              <div id="access-guest-grants" class="access-grants"></div>
+            </div>
+          </div>
+        </div>
+        <output id="access-status" class="access-status" aria-live="polite"></output>
+      </details>
+
+      <details class="folder-details telegram-details" id="telegram-panel" hidden>
+        <summary class="folder-summary">
+          <span>Telegram bot</span>
+          <small>Search and download movies or webseries from Telegram to D:\Movies</small>
+        </summary>
+        <form id="telegram-form" class="telegram-form">
+          <div class="telegram-layout">
+            <div class="settings-group">
+              <h3 class="settings-label">Connection</h3>
+              <div class="settings-card">
+                <label class="settings-toggle settings-toggle-inset">
+                  <span class="settings-toggle-copy">
+                    <strong>Enable Telegram bot</strong>
+                    <small>Allow movie and webseries search and download</small>
+                  </span>
+                  <input type="checkbox" id="telegram-enabled" name="enabled" class="settings-switch">
+                </label>
+                <label class="settings-row">
+                  <span class="settings-row-title">API ID</span>
+                  <input id="telegram-api-id" name="apiId" type="number" placeholder="123456" autocomplete="off">
+                </label>
+                <label class="settings-row settings-row-stack">
+                  <span class="settings-row-title">API Hash</span>
+                  <input id="telegram-api-hash" name="apiHash" type="password" placeholder="Your API hash from my.telegram.org" autocomplete="new-password">
+                  <small class="field-hint">Get these from <a href="https://my.telegram.org" target="_blank" rel="noopener">my.telegram.org</a> → API development tools.</small>
+                </label>
+                <label class="settings-row settings-row-stack">
+                  <span class="settings-row-title">Session string</span>
+                  <input id="telegram-session" name="session" type="password" placeholder="Paste your session string" autocomplete="new-password">
+                  <small class="field-hint">Generate with <code>npx telegram-session</code> or use a session from your Telegram client. Leave blank to keep current.</small>
+                </label>
+              </div>
+            </div>
+
+            <div class="telegram-col-side">
+              <div class="settings-group">
+                <h3 class="settings-label">Movie channels</h3>
+                <div class="settings-card">
+                  <label class="settings-row settings-row-stack">
+                    <span class="settings-row-title">Channel usernames</span>
+                    <textarea id="telegram-channels" name="movieChannels" rows="5" placeholder="MovieChannel1&#10;MovieChannel2" autocomplete="off" spellcheck="false"></textarea>
+                    <small class="field-hint">One username or channel ID per line (without @).</small>
+                  </label>
+                </div>
+              </div>
+
+              <div class="settings-group">
+                <h3 class="settings-label">Download</h3>
+                <div class="settings-card">
+                  <label class="settings-row">
+                    <span class="settings-row-title">Download folder</span>
+                    <input id="telegram-download-folder" name="downloadFolder" placeholder="D:\Movies" autocomplete="off">
+                  </label>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <div class="notify-actions">
-            <button type="button" class="secondary" id="allowlist-add-mine">Add my IP</button>
-            <button type="submit" class="primary">Save allowlist</button>
-            <output id="allowlist-status" aria-live="polite"></output>
+            <button type="button" class="secondary" id="telegram-test">Test connection</button>
+            <button type="button" class="secondary" id="telegram-list-dialogs">List my channels</button>
+            <button type="submit" class="primary">Save settings</button>
+            <output id="telegram-status" aria-live="polite"></output>
           </div>
         </form>
+        <div id="telegram-dialogs" class="telegram-dialogs" hidden></div>
+
+        <div class="telegram-jobs">
+          <h3 class="settings-label">Downloads</h3>
+          <form id="telegram-movie-form" class="telegram-movie-form">
+            <div class="telegram-add-bar">
+              <label class="field telegram-title-field">
+                <span class="sr-only">Title</span>
+                <input id="telegram-movie-name" class="telegram-title-input" placeholder="e.g. Inception (2010) or Family Man" autocomplete="off">
+              </label>
+              <div class="telegram-segment" role="group" aria-label="Media type">
+                <label class="telegram-segment-option">
+                  <input type="radio" name="telegram-media-type" value="movie" checked>
+                  <span>Movie</span>
+                </label>
+                <label class="telegram-segment-option">
+                  <input type="radio" name="telegram-media-type" value="webseries">
+                  <span>Webseries</span>
+                </label>
+              </div>
+              <button type="submit" class="primary" id="telegram-add-btn">Add movie</button>
+            </div>
+
+            <div id="telegram-movie-options" class="telegram-type-options telegram-options-row">
+              <label class="field telegram-inline-field">
+                <span class="settings-row-title">Quality</span>
+                <select id="telegram-movie-quality">
+                  <option value="Best" selected>Best available</option>
+                  <option value="720p">720p</option>
+                  <option value="1080p">1080p</option>
+                  <option value="4K">4K</option>
+                </select>
+              </label>
+            </div>
+
+            <div id="telegram-webseries-options" class="telegram-type-options telegram-options-row" hidden>
+              <label class="field telegram-inline-field">
+                <span class="settings-row-title">Season</span>
+                <input id="telegram-season" type="number" min="1" step="1" placeholder="2" autocomplete="off">
+              </label>
+              <div class="telegram-segment telegram-episode-segment" role="group" aria-label="Episode mode">
+                <label class="telegram-segment-option">
+                  <input type="radio" name="telegram-episode-mode" value="one" checked>
+                  <span>Episode</span>
+                </label>
+                <label class="telegram-segment-option">
+                  <input type="radio" name="telegram-episode-mode" value="all">
+                  <span>All episodes</span>
+                </label>
+              </div>
+              <label class="field telegram-inline-field" id="telegram-episode-field">
+                <span class="settings-row-title">Episode</span>
+                <input id="telegram-episode" type="number" min="1" step="1" placeholder="3" autocomplete="off">
+              </label>
+            </div>
+
+            <output id="telegram-movie-status" aria-live="polite"></output>
+          </form>
+          <div id="telegram-jobs-list" class="telegram-jobs-list"></div>
+        </div>
       </details>
     </section>
 
@@ -223,7 +372,15 @@
           <button type="button" id="clear-selection" class="ghost">Clear</button>
         </div>
       </div>
-      <nav class="alpha-index" id="alpha-index" aria-label="Filter by title" hidden></nav>
+      <div class="library-search" id="library-search" hidden>
+        <label class="library-search-field" for="library-search-input">
+          <svg class="library-search-icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+            <path fill="currentColor" d="M8.5 3a5.5 5.5 0 0 1 4.38 8.82l3.65 3.65a.75.75 0 1 1-1.06 1.06l-3.65-3.65A5.5 5.5 0 1 1 8.5 3Zm0 1.5a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z"/>
+          </svg>
+          <input id="library-search-input" type="search" placeholder="Search titles…" autocomplete="off" enterkeyhint="search" aria-label="Search library by title">
+        </label>
+        <button type="button" id="library-search-clear" class="library-search-clear" hidden aria-label="Clear search">Clear</button>
+      </div>
       <div id="gallery" class="gallery" role="list"></div>
     </section>
   </main>
@@ -257,7 +414,7 @@
       <div class="upload-step">
         <h3>Add media</h3>
         <p class="upload-hint">iPhone photos &amp; videos (including HEIC / MOV), plus images, video, audio, and PDF.</p>
-        <input id="file-input" type="file" accept="image/*,video/*,audio/*,.heic,.heif,.mov,.m4v,.3gp,.pdf" multiple hidden>
+        <input id="file-input" type="file" accept="image/*,video/*,audio/*,.heic,.heif,.mov,.m4v,.3gp,.mkv,.avi,.pdf" multiple hidden>
         <button type="button" id="browse-file" class="secondary choose-files-btn">Choose files</button>
         <ul id="file-list" class="file-list" hidden></ul>
       </div>
@@ -354,6 +511,11 @@
     </div>
   </dialog>
 
-  <script src="/app.js?v=allowlist1"></script>
+  <button type="button" id="back-to-top" class="back-to-top" hidden aria-label="Back to top" title="Back to top">
+    <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M10 3.5a.75.75 0 0 1 .53.22l5 5a.75.75 0 1 1-1.06 1.06L10.75 5.56V16a.75.75 0 0 1-1.5 0V5.56L5.53 9.78a.75.75 0 0 1-1.06-1.06l5-5A.75.75 0 0 1 10 3.5Z"/></svg>
+  </button>
+
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.13/dist/hls.min.js"></script>
+  <script src="/app.js?v=fs-landscape1"></script>
 </body>
 </html>

@@ -5,8 +5,17 @@ data/albums.json
 data/engagement.json
 data/settings.json
 data/thumbs/
+data/seek-previews/
+data/hls/
 data/known-movies.json
+data/telegram-jobs.json
+data/telegram-session.json
+data/access.json
+data/session-secret
+data/password-resets.json
 .env
 allowed-ips.json
 admin-ips.json
+cloudflared.token
 *.log
+*.lnk

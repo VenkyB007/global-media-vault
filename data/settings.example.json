@@ -4,13 +4,22 @@
   "notifyEmail": {
     "enabled": false,
     "to": ["guest@example.com"],
-    "from": "Media Vault <you@gmail.com>",
-    "vaultUrl": "http://100.x.x.x:3000",
+    "from": "Cinewave <you@gmail.com>",
+    "vaultUrl": "https://vault.example.com",
     "smtp": {
       "host": "smtp.gmail.com",
       "port": 587,
       "secure": false,
       "user": "you@gmail.com"
     }
+  },
+  "telegram": {
+    "enabled": false,
+    "apiId": 0,
+    "apiHash": "",
+    "phone": "",
+    "session": "",
+    "movieChannels": [],
+    "downloadFolder": "D:\\Movies"
   }
 }

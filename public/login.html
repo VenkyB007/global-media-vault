@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f5f5f7" id="theme-color-meta">
+  <title>Sign in · Cinewave</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' fill='none'><g fill='none' stroke='%230071e3' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'><rect x='11.5' y='11.5' width='9' height='9' rx='2.8'/><circle cx='6.6' cy='7.2' r='2.1'/><circle cx='25.4' cy='7.2' r='2.1'/><circle cx='16' cy='26.9' r='2.1'/><path d='M8.2 8.8l3.6 3M23.8 8.8l-3.6 3M16 20.7v4.1'/></g><circle cx='16' cy='16' r='1.15' fill='%230071e3'/></svg>">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/style.css?v=access-request2">
+  <script>
+    (function () {
+      var key = 'cinewave-theme';
+      var saved = localStorage.getItem(key) || localStorage.getItem('media-vault-theme') || 'system';
+      var dark = saved === 'dark' || (saved === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+      document.documentElement.dataset.theme = saved;
+      document.documentElement.dataset.resolved = dark ? 'dark' : 'light';
+    })();
+  </script>
+</head>
+<body class="login-page">
+  <div class="atmosphere" aria-hidden="true"></div>
+  <main class="login-shell">
+    <div class="login-brand">
+      <div class="mark" aria-hidden="true">
+        <svg viewBox="0 0 32 32" fill="none">
+          <g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="11.5" y="11.5" width="9" height="9" rx="2.8"/>
+            <circle cx="6.6" cy="7.2" r="2.1"/>
+            <circle cx="25.4" cy="7.2" r="2.1"/>
+            <circle cx="16" cy="26.9" r="2.1"/>
+            <path d="M8.2 8.8l3.6 3M23.8 8.8l-3.6 3M16 20.7v4.1"/>
+          </g>
+          <circle cx="16" cy="16" r="1.15" fill="currentColor"/>
+        </svg>
+      </div>
+      <h1>Cinewave</h1>
+      <p class="login-tagline" id="login-tagline">Sign in with your email and password.</p>
+    </div>
+    <form id="login-form" class="login-form" autocomplete="on" method="post" action="/api/login">
+      <label class="field" id="login-email-field">
+        <span>Email</span>
+        <input
+          id="login-email"
+          name="email"
+          type="email"
+          inputmode="email"
+          autocomplete="email"
+          autocapitalize="none"
+          autocorrect="off"
+          spellcheck="false"
+          required
+          placeholder="you@example.com"
+        >
+      </label>
+      <label class="field" id="login-password-field">
+        <span id="login-password-label">Password</span>
+        <div class="password-wrap">
+          <input id="login-password" name="password" type="password" autocomplete="current-password" required placeholder="Your password" minlength="8">
+          <button type="button" class="password-toggle" id="login-password-toggle" aria-label="Show password" aria-pressed="false" title="Show password">
+            <svg class="password-toggle-icon password-toggle-show" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12s-3.5 6.5-9.5 6.5S2.5 12 2.5 12Z"/>
+              <circle cx="12" cy="12" r="2.75"/>
+            </svg>
+            <svg class="password-toggle-icon password-toggle-hide" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" hidden>
+              <path d="M3 3l18 18"/>
+              <path d="M10.6 10.6a2.75 2.75 0 0 0 3.8 3.8"/>
+              <path d="M9.9 5.1A10.4 10.4 0 0 1 12 4.8c6 0 9.5 6.5 9.5 7.2a12.8 12.8 0 0 1-2.7 3.5"/>
+              <path d="M6.1 6.1C4.1 7.6 2.5 10 2.5 12S6 18.5 12 18.5c1.1 0 2.1-.2 3-.5"/>
+            </svg>
+          </button>
+        </div>
+      </label>
+      <div id="login-confirm-slot"></div>
+      <button type="submit" class="primary login-submit" id="login-submit">Sign in</button>
+      <output id="login-status" class="login-status" aria-live="polite"></output>
+      <p class="login-forgot-row" id="login-forgot-row">
+        <button type="button" class="login-switch-btn" id="login-forgot-btn">Forgot password?</button>
+      </p>
+      <p class="login-switch">
+        <span id="login-switch-copy">New here?</span>
+        <button type="button" class="login-switch-btn" id="login-mode-toggle">Request access</button>
+      </p>
+    </form>
+  </main>
+  <script src="/login.js?v=access-request2"></script>
+</body>
+</html>
