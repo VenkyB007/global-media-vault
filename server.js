@@ -1814,6 +1814,23 @@ const PASSWORD_RESETS_DB = path.join(DATA, 'password-resets.json');
 const PASSWORD_RESET_TTL_MS = 60 * 60 * 1000;
 const forgotPasswordRate = new Map(); // email -> last request ms
 
+// —— Sign-in throttling ——
+// Password guessing is the one attack the login page invites, so every auth endpoint is
+// limited per visitor (IP) and per targeted account. In-memory is enough: a restart only
+// resets the counters, it never locks anyone out.
+const authAttempts = new Map(); // key -> [timestamps]
+function authThrottled(key, max, windowMs) {
+  const now = Date.now();
+  const recent = (authAttempts.get(key) || []).filter((t) => now - t < windowMs);
+  recent.push(now);
+  authAttempts.set(key, recent);
+  if (authAttempts.size > 5000) {
+    for (const [k, v] of authAttempts) if (!v.length || now - v[v.length - 1] > 30 * 60 * 1000) authAttempts.delete(k);
+  }
+  return recent.length > max;
+}
+const TOO_MANY_ATTEMPTS = 'Too many attempts. Wait a few minutes and try again.';
+
 function publicVaultOrigin(req) {
   try {
     const settings = JSON.parse(fs.readFileSync(SETTINGS, 'utf8'));
@@ -6493,6 +6510,7 @@ async function route(req, res) {
   // Shared by the popup (JSON) and redirect (form POST) Google flows. Returns
   // { status, payload } and sets/clears the session cookie itself.
   async function googleSignIn(credential, g) {
+    if (authThrottled(`google-ip:${requestIp(req)}`, 20, 10 * 60 * 1000)) return { status: 429, payload: { error: TOO_MANY_ATTEMPTS } };
     let claims;
     try {
       claims = await verifyGoogleIdToken(credential, g.clientId);
@@ -6622,6 +6640,10 @@ async function route(req, res) {
     const password = String(body.password || '');
     if (!isValidEmail(email)) return failLogin(400, { error: 'Enter a valid email.' });
     if (!password) return failLogin(400, { error: 'Enter your password.' });
+    if (authThrottled(`login-ip:${requestIp(req)}`, 20, 10 * 60 * 1000)
+      || authThrottled(`login-email:${email}`, 10, 15 * 60 * 1000)) {
+      return failLogin(429, { error: TOO_MANY_ATTEMPTS });
+    }
 
     const access = getAccessSync();
     const listed = access.admins.includes(email) || access.guests.includes(email);
@@ -6639,8 +6661,9 @@ async function route(req, res) {
       });
     }
     if (!listed) {
+      // Same answer as a wrong password, so the form can't be used to discover who has an account.
       return failLogin(403, {
-        error: 'No account for this email. Create one with Request access.',
+        error: 'Incorrect email or password. New here? Use Request access.',
       });
     }
     if (!stored || !verifyPasswordHash(password, stored)) {
@@ -6658,6 +6681,9 @@ async function route(req, res) {
   if (req.method === 'POST' && url.pathname === '/api/signup') {
     if (!isPasswordAuth()) {
       return send(res, 400, { error: 'Sign up is disabled. Set AUTH_MODE=password.' });
+    }
+    if (authThrottled(`signup-ip:${requestIp(req)}`, 6, 60 * 60 * 1000)) {
+      return send(res, 429, { error: 'Too many sign-ups from here. Try again later.' });
     }
     const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
     const email = normalizeEmail(body.email);
@@ -6790,6 +6816,7 @@ async function route(req, res) {
     if (!isPasswordAuth()) {
       return send(res, 400, { error: 'Password reset is disabled. Set AUTH_MODE=password.' });
     }
+    if (authThrottled(`reset-ip:${requestIp(req)}`, 10, 10 * 60 * 1000)) return send(res, 429, { error: TOO_MANY_ATTEMPTS });
     const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
     const token = String(body.token || '').trim();
     const password = String(body.password || '');
