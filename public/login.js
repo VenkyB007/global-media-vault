@@ -292,11 +292,9 @@
         if (waiting) {
           mode = 'login';
           applyMode({ keepStatus: true });
-          setStatus(
-            body.message || 'Access requested. Wait for an admin to approve your email, then sign in.',
-            'ok',
-          );
+          setStatus('');
           if (submitBtn) submitBtn.disabled = false;
+          showRequestRaised({ email: body.email, fresh: true });
           return;
         }
       }
@@ -326,6 +324,81 @@
   });
 
   applyMode();
+
+  // —— Request raised ——
+  // Shown instead of the form once an access request exists for this device. It keeps asking
+  // the server; when an admin approves, the server swaps the ticket for a session and we go in.
+  const raised = document.querySelector('#request-raised');
+  let raisedTimer = null;
+
+  function setRaisedText(id, text) {
+    const el = document.querySelector(id);
+    if (el) el.textContent = text || '';
+  }
+
+  function hideRequestRaised() {
+    if (raisedTimer) { clearInterval(raisedTimer); raisedTimer = null; }
+    if (raised) { raised.hidden = true; raised.classList.remove('is-rejected', 'is-approved'); }
+    if (form) form.hidden = false;
+    const g = document.querySelector('#google-auth');
+    if (g && g.dataset.ready === '1') g.hidden = false;
+  }
+
+  function checkRaised() {
+    return fetch('/api/auth/pending-status', { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((s) => {
+        if (s.state === 'approved') {
+          if (raisedTimer) { clearInterval(raisedTimer); raisedTimer = null; }
+          if (raised) raised.classList.add('is-approved');
+          setRaisedText('#request-raised-title', 'You\'re in');
+          setRaisedText('#request-raised-copy', 'Approved. Opening Cinewave…');
+          setTimeout(() => { window.location.href = '/'; }, 900);
+        } else if (s.state === 'rejected') {
+          if (raisedTimer) { clearInterval(raisedTimer); raisedTimer = null; }
+          if (raised) raised.classList.add('is-rejected');
+          setRaisedText('#request-raised-title', 'Request declined');
+          setRaisedText('#request-raised-copy', 'An admin declined this request. If that\'s a mistake, ask them and request again.');
+          const wait = document.querySelector('#request-raised-wait');
+          if (wait) wait.hidden = true;
+        }
+        return s;
+      })
+      .catch(() => null); // offline blip: keep waiting
+  }
+
+  function showRequestRaised(info) {
+    if (!raised) { setStatus('Request raised. An admin must approve you before you can sign in.', 'ok'); return; }
+    if (form) form.hidden = true;
+    const g = document.querySelector('#google-auth');
+    if (g) g.hidden = true;
+    raised.hidden = false;
+    raised.classList.remove('is-rejected', 'is-approved');
+    const wait = document.querySelector('#request-raised-wait');
+    if (wait) wait.hidden = false;
+    const tag = document.querySelector('#login-tagline');
+    if (tag) tag.textContent = '';
+    setRaisedText('#request-raised-title', 'Request raised');
+    setRaisedText('#request-raised-copy', info && info.fresh === false
+      ? 'Your request is already with the admin. You don\'t need to do anything else.'
+      : 'We\'ve asked the admin to let you in. You don\'t need to do anything else.');
+    setRaisedText('#request-raised-who', (info && info.email) || '');
+    if (raisedTimer) clearInterval(raisedTimer);
+    raisedTimer = setInterval(() => { if (!document.hidden) checkRaised(); }, 4000);
+  }
+
+  const raisedBack = document.querySelector('#request-raised-back');
+  if (raisedBack) {
+    raisedBack.addEventListener('click', () => {
+      hideRequestRaised();
+      applyMode();
+    });
+  }
+
+  // Came back later (or reloaded) while still waiting: pick up where they left off.
+  if (mode === 'login') {
+    checkRaised().then((s) => { if (s && s.state === 'pending') showRequestRaised({ email: s.email, fresh: false }); });
+  }
 
   // —— Sign in with Google ——
   // Only appears when an OAuth client ID is configured (data/settings.json →
@@ -359,7 +432,9 @@
       .then(({ ok, data }) => {
         if (ok && data.ok) { window.location.href = afterLogin; return; }
         if (data.pendingApproval) {
-          setStatus(data.error || 'Access requested — an admin must approve you before you can sign in.', 'ok');
+          // New here: the server already raised the request. Say so unmistakably and wait for them.
+          setStatus('');
+          showRequestRaised({ email: data.email, name: data.name, fresh: data.requestRaised !== false });
           return;
         }
         setStatus(data.error || 'Google sign-in failed.', 'error');
@@ -414,7 +489,8 @@
         logo_alignment: 'center',
         width,
       });
-      googleAuth.hidden = false;
+      googleAuth.dataset.ready = '1';
+      googleAuth.hidden = !!(raised && !raised.hidden); // stay out of the way of "request raised"
     } catch { /* leave it hidden — email/password still works */ }
   }
   initGoogle();

@@ -877,11 +877,50 @@ async function verifySessionToken(token) {
     return null;
   }
   if (!payload || typeof payload !== 'object') return null;
+  // A "request raised" ticket is signed with the same key but is never a session.
+  if (payload.kind) return null;
   const email = normalizeEmail(payload.email);
   if (!isValidEmail(email)) return null;
   const exp = Number(payload.exp);
   if (!Number.isFinite(exp) || Math.floor(Date.now() / 1000) >= exp) return null;
   return { email, exp };
+}
+
+// —— "Request raised" ticket ——
+// Someone who just asked for access (Google verified them, or they chose a password) gets a
+// ticket cookie. Their login page polls /api/auth/pending-status with it, so the moment an
+// admin approves them the ticket is traded for a real session and they walk straight in.
+const PENDING_COOKIE = 'cinewave_pending';
+const PENDING_TTL_SEC = 7 * 24 * 60 * 60;
+
+async function setPendingTicket(res, email) {
+  const exp = Math.floor(Date.now() / 1000) + PENDING_TTL_SEC;
+  const token = await signSessionPayload({ kind: 'pending', email: normalizeEmail(email), exp });
+  appendSetCookie(res, `${PENDING_COOKIE}=${encodeURIComponent(token)}; ${sessionCookieOptions(PENDING_TTL_SEC)}`);
+}
+
+function clearPendingTicket(res) {
+  appendSetCookie(res, `${PENDING_COOKIE}=; ${sessionCookieOptions(0)}`);
+}
+
+async function readPendingTicket(req) {
+  const token = parseCookies(req)[PENDING_COOKIE];
+  if (!token || !String(token).includes('.')) return null;
+  const [body, sig] = String(token).split('.');
+  const secret = await getSessionSecret();
+  const expected = crypto.createHmac('sha256', secret).update(body).digest('base64url');
+  const a = Buffer.from(sig || '');
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+    const email = normalizeEmail(payload.email);
+    if (payload.kind !== 'pending' || !isValidEmail(email)) return null;
+    if (Math.floor(Date.now() / 1000) >= Number(payload.exp)) return null;
+    return email;
+  } catch {
+    return null;
+  }
 }
 
 async function createSessionToken(email) {
@@ -6477,28 +6516,36 @@ async function route(req, res) {
       return { status: 200, payload: { ok: true, email, google: true } };
     }
     if (isPendingEmail(email, access)) {
+      // Already asked: same "request raised" screen, and the ticket lets this device walk in on approval.
+      await setPendingTicket(res, email);
       return {
         status: 403,
         payload: {
-          error: 'Your access request is pending approval. An admin must approve you before you can sign in.',
+          error: 'Your request is already with the admin. You\'ll get in as soon as it\'s approved.',
           pendingApproval: true,
+          requestRaised: false,
           email,
+          name: claims.name || '',
         },
       };
     }
-    // New person: file an access request (no password — Google is their credential).
+    // New person: raise the access request for them right now — nothing else to fill in
+    // (no password: Google is their credential).
     upsertPendingRequest(access, email);
     delete access.grants[email];
     access.guests = (access.guests || []).filter((x) => x !== email);
     await saveAccess(access);
     clearSessionCookie(res);
+    await setPendingTicket(res, email);
     console.log(`Access requested via Google (pending approval): ${email}`);
     return {
       status: 403,
       payload: {
         pendingApproval: true,
+        requestRaised: true,
         email,
-        error: 'Access requested. An admin must approve your Google email before you can use the vault.',
+        name: claims.name || '',
+        error: 'Request raised. An admin has been asked to approve your Google account.',
       },
     };
   }
@@ -6530,6 +6577,21 @@ async function route(req, res) {
     if (status === 200 && payload.ok) return sendRedirect(res, handoff ? '/app-auth/finish' : '/');
     if (payload.pendingApproval) return back({ google: 'pending', msg: payload.error, email: payload.email || '' });
     return back({ google: 'error', msg: payload.error || 'Google sign-in failed.' });
+  }
+  if (req.method === 'GET' && url.pathname === '/api/auth/pending-status') {
+    // Polled by the "request raised" screen. Approved → trade the ticket for a session.
+    const email = isPasswordAuth() ? await readPendingTicket(req) : null;
+    if (!email) return send(res, 200, { state: 'none' });
+    const access = await getAccess();
+    if (access.admins.includes(email) || access.guests.includes(email)) {
+      clearPendingTicket(res);
+      setSessionCookie(res, await createSessionToken(email));
+      console.log(`Approved request walked in: ${email}`);
+      return send(res, 200, { state: 'approved', email });
+    }
+    if (isPendingEmail(email, access)) return send(res, 200, { state: 'pending', email });
+    clearPendingTicket(res);
+    return send(res, 200, { state: 'rejected', email });
   }
   if (req.method === 'POST' && url.pathname === '/api/login') {
     if (!isPasswordAuth()) {
@@ -6650,6 +6712,7 @@ async function route(req, res) {
     access.guests = (access.guests || []).filter((g) => g !== email);
     await saveAccess(access);
     clearSessionCookie(res);
+    await setPendingTicket(res, email);
     console.log(`Access requested (pending approval): ${email}`);
     return send(res, 201, {
       ok: true,

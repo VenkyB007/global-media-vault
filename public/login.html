@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/style.css?v=wave5">
+  <link rel="stylesheet" href="/style.css?v=wave6">
   <script>
     (function () {
       var key = 'cinewave-theme';
@@ -141,7 +141,17 @@
         <button type="button" class="login-switch-btn" id="login-mode-toggle">Request access</button>
       </p>
     </form>
+    <section id="request-raised" class="request-raised" hidden aria-live="polite">
+      <div class="request-raised-badge" aria-hidden="true">
+        <svg viewBox="0 0 48 48" width="44" height="44" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><circle cx="24" cy="24" r="20"/><path class="request-raised-tick" d="M15 24.5l6.5 6.5L34 18"/></svg>
+      </div>
+      <h2 id="request-raised-title">Request raised</h2>
+      <p id="request-raised-copy" class="request-raised-copy"></p>
+      <div id="request-raised-who" class="request-raised-who"></div>
+      <p class="request-raised-wait" id="request-raised-wait"><span class="request-raised-dot" aria-hidden="true"></span><span>Waiting for approval — this page opens Cinewave by itself the moment you're approved.</span></p>
+      <p class="login-switch"><button type="button" class="login-switch-btn" id="request-raised-back">Use a different account</button></p>
+    </section>
   </main>
-  <script src="/login.js?v=google3"></script>
+  <script src="/login.js?v=request2"></script>
 </body>
 </html>
