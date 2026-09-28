@@ -1,9 +1,9 @@
 {
   "android": {
-    "versionCode": 11,
-    "versionName": "1.10",
+    "versionCode": 12,
+    "versionName": "1.11",
     "notes": "",
-    "publishedAt": "2026-09-26T08:24:22.673Z"
+    "publishedAt": "2026-09-28T07:19:26.996Z"
   },
   "tv": {
     "versionCode": 8,
