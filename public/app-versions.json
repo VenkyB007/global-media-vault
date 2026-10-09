@@ -6,9 +6,9 @@
     "publishedAt": "2026-09-28T07:19:26.996Z"
   },
   "tv": {
-    "versionCode": 8,
-    "versionName": "1.7",
-    "notes": "Next episode, in-player episode list, up-next countdown, and in-app updates.",
-    "publishedAt": "2026-09-21T08:54:03.923Z"
+    "versionCode": 9,
+    "versionName": "1.8",
+    "notes": "Waits for a new movie to finish preparing before streaming, shows progress, and can open it in VLC or MX Player meanwhile.",
+    "publishedAt": "2026-10-09T05:39:20.217Z"
   }
 }

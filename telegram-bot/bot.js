@@ -21,6 +21,7 @@ const { FileMigrateError } = require('telegram/errors');
 const { getTelegramConfig, getSession, saveSession, clearSession } = require('./config');
 
 const JOB_DB = path.join(__dirname, '..', 'data', 'telegram-jobs.json');
+const JOIN_DB = path.join(__dirname, '..', 'data', 'telegram-join-status.json');
 
 /** Parallel MTProto chunk workers (Telegram desktop-style). Cap 16 — above that is unstable. */
 const DOWNLOAD_WORKERS = Math.min(16, Math.max(1, Number(process.env.TELEGRAM_DOWNLOAD_WORKERS || 12) || 12));
@@ -52,15 +53,49 @@ let jobListeners = new Set();
 
 // ---------- Job persistence ----------
 async function loadJobs() {
+  let raw;
   try {
-    jobs = JSON.parse(await fsp.readFile(JOB_DB, 'utf8'));
+    raw = await fsp.readFile(JOB_DB, 'utf8');
   } catch {
+    jobs = [];
+    return;
+  }
+  try {
+    jobs = JSON.parse(raw);
+  } catch (err) {
+    // A torn file used to be read as "no jobs" and then overwritten by the next save,
+    // wiping the history. Keep it aside for recovery instead.
+    const aside = `${JOB_DB}.corrupt-${Date.now()}`;
+    await fsp.rename(JOB_DB, aside).catch(() => {});
+    console.warn(`telegram-jobs.json was unreadable (${err.message}); moved to ${aside}`);
     jobs = [];
   }
 }
 
-async function saveJobs() {
-  await fsp.writeFile(JOB_DB, JSON.stringify(jobs, null, 2) + '\n');
+// Writes are chained so two saves never share the temp file, and coalesced so a
+// burst of progress updates costs one write. Temp + rename means a kill mid-write
+// (e.g. a dashboard restart) leaves the previous complete file, never a torn one.
+let saveChain = Promise.resolve();
+let savePending = false;
+function saveJobs() {
+  if (savePending) return saveChain;
+  savePending = true;
+  saveChain = saveChain.then(async () => {
+    savePending = false;
+    const tmp = `${JOB_DB}.${process.pid}.tmp`;
+    await fsp.writeFile(tmp, JSON.stringify(jobs, null, 2) + '\n');
+    // Windows refuses the rename while another process has the target open; retry briefly.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await fsp.rename(tmp, JOB_DB);
+        return;
+      } catch (err) {
+        if (attempt >= 5 || !['EPERM', 'EBUSY', 'EACCES'].includes(err.code)) throw err;
+        await new Promise((r) => setTimeout(r, 50 * (attempt + 1)));
+      }
+    }
+  }).catch((err) => console.warn(`Could not save telegram-jobs.json: ${err.message}`));
+  return saveChain;
 }
 
 function emitJobs() {
@@ -85,8 +120,57 @@ async function updateJob(id, patch) {
 }
 
 // ---------- Client connection ----------
+function withTimeout(promise, ms, label) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label} timed out after ${Math.round(ms / 1000)}s`)), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+// gramjs gives up after `connectionRetries` failed reconnects and then leaves the
+// client object alive but dead: every invoke() just waits forever, so a job sat in
+// "Searching…" indefinitely. Before handing the client out, make sure it actually
+// answers (a cheap Ping, at most once a minute) and rebuild it when it doesn't.
+const PING_INTERVAL_MS = 60 * 1000;
+const PING_TIMEOUT_MS = 15 * 1000;
+let lastPingOkAt = 0;
+
+async function clientIsAlive(c) {
+  if (!c || !c.connected) return false;
+  if (Date.now() - lastPingOkAt < PING_INTERVAL_MS) return true;
+  try {
+    await withTimeout(
+      c.invoke(new Api.Ping({ pingId: BigInt(Date.now()) })),
+      PING_TIMEOUT_MS,
+      'Telegram ping'
+    );
+    lastPingOkAt = Date.now();
+    return true;
+  } catch (err) {
+    console.warn(`Telegram client unresponsive (${err.message}) — reconnecting.`);
+    return false;
+  }
+}
+
+async function dropClient() {
+  const old = client;
+  client = null;
+  clientReady = false;
+  connectPromise = null;
+  lastPingOkAt = 0;
+  if (old) {
+    try { await withTimeout(old.disconnect(), 10_000, 'Telegram disconnect'); } catch { /* ignore */ }
+  }
+}
+
 async function connect() {
-  if (clientReady && client) return client;
+  if (clientReady && client) {
+    if (await clientIsAlive(client)) return client;
+    await dropClient();
+  }
   if (connectPromise) return connectPromise;
 
   connectPromise = (async () => {
@@ -103,8 +187,9 @@ async function connect() {
       systemVersion: 'Windows 11',
     });
 
-    await client.connect();
-    clientReady = await client.checkAuthorization();
+    await withTimeout(client.connect(), 60_000, 'Telegram connect');
+    clientReady = await withTimeout(client.checkAuthorization(), 30_000, 'Telegram auth check');
+    lastPingOkAt = Date.now();
 
     if (!clientReady) {
       throw new Error('Telegram session is not authorized. Please configure your session string.');
@@ -125,9 +210,7 @@ async function connect() {
   try {
     return await connectPromise;
   } catch (err) {
-    connectPromise = null;
-    client = null;
-    clientReady = false;
+    await dropClient();
     throw err;
   }
 }
@@ -293,14 +376,34 @@ function titleMatchScore(searchable, movieName) {
   return score;
 }
 
+// \b keeps "DS4K" (a 1080p web downscale) from scoring as a real 4K file.
+const RES_4K = /\b(2160p|4k|uhd)\b/;
+
 function qualityBonus(text) {
   const lower = String(text || '').toLowerCase();
-  if (/2160p|4k/.test(lower)) return 12;
+  // "Best" means a 1080p BluRay: 4K is several times the size, needs HDR tonemapping
+  // and outruns the upload link, so it ranks below 1080p unless asked for by name.
+  const best = !scoreContext.quality || scoreContext.quality === 'Best';
+  if (RES_4K.test(lower)) return best ? 8 : 12;
   if (/1440p/.test(lower)) return 9;
-  if (/1080p/.test(lower)) return 7;
+  if (/1080p/.test(lower)) return best ? 12 : 7;
   if (/720p/.test(lower)) return 4;
   if (/480p/.test(lower)) return 1;
   return 0;
+}
+
+/** Release source: BluRay > WEB-DL > WEBRip > HDRip/HDTV > DVD; cam copies sink. */
+function sourceBonus(text) {
+  const lower = String(text || '').toLowerCase();
+  if (/\b(cam|hdcam|camrip|hdts|telesync|ts ?rip|pre-?dvd|hq ?cam)\b/.test(lower)) return -20;
+  let bonus = 0;
+  if (/\b(remux|blu-?ray|bdrip|brrip|bd ?rip)\b/.test(lower)) bonus = 8;
+  else if (/\b(web-?dl|ds4k|amzn|nf|dsnp|zee5|sonyliv)\b/.test(lower)) bonus = 5;
+  else if (/\bweb-?rip\b/.test(lower)) bonus = 4;
+  else if (/\b(hdrip|hdtv)\b/.test(lower)) bonus = 1;
+  // H.264 streams to browsers without a GPU transcode; HEVC must be re-encoded.
+  if (/\b(x264|h\.?264|avc)\b/.test(lower)) bonus += 2;
+  return bonus;
 }
 
 function preferredQualityBonus(text) {
@@ -361,6 +464,7 @@ function scoreTextAgainstMovie(text, movieName) {
   if (base <= 0) return 0;
   return base
     + qualityBonus(searchable)
+    + sourceBonus(searchable)
     + preferredQualityBonus(searchable)
     + episodeMatchBonus(searchable)
     - junkPenalty(searchable);
@@ -418,6 +522,7 @@ function scoreButton(button, movieName) {
     if (soft > 0) {
       score = soft
         + qualityBonus(text)
+        + sourceBonus(text)
         + preferredQualityBonus(text)
         + episodeMatchBonus(text)
         - junkPenalty(text);
@@ -487,7 +592,8 @@ async function searchFilterBotGroup(tgClient, channel, entity, movieName) {
           channelTitle: entity.title || channel,
           messageId: msg.id,
           text: String(msg.text || msg.message || '').slice(0, 500),
-          score: mediaScore + 8,
+          fileName: getDocumentFileName(msg) || undefined,
+          score: mediaScore, // scoreMessage already adds +4 for a direct file
           hasMedia: true,
           date: msg.date ? new Date(msg.date * 1000).toISOString() : null,
         });
@@ -738,20 +844,86 @@ function isForceSubMessage(message) {
   });
 }
 
+// Only a real video/archive file counts. Filter bots often post the poster photo
+// (or a small JPEG sent as a file) right before the movie; accepting that ended a
+// job as a 23 KB "Movie.bin" download.
+const VIDEO_FILE_RE = /\.(mkv|mp4|m4v|avi|mov|webm|ts|m2ts|wmv|flv|mpe?g|zip|rar|7z|001)$/i;
+const MIN_UNNAMED_VIDEO_BYTES = 20 * 1024 * 1024; // skips trailers/samples without a filename
 function messageHasDownloadableMedia(message) {
-  return Boolean(message?.media && (message.media.document || message.media.photo));
+  const doc = message?.media?.document;
+  if (!doc) return false;
+  const mime = String(doc.mimeType || '').toLowerCase();
+  if (mime.startsWith('image/') || mime === 'application/x-tgsticker') return false;
+  if (VIDEO_FILE_RE.test(getDocumentFileName(message))) return true;
+  return Number(doc.size || 0) >= MIN_UNNAMED_VIDEO_BYTES;
 }
 
 /** @type {Map<string, 'joined' | 'pending'>} */
 const joinStatusCache = new Map();
-const FORCE_SUB_APPROVAL_WAIT_MS = 5 * 60 * 1000;
-const FORCE_SUB_POLL_MS = 12_000;
+// Final wait once every source for a job needs an admin approval.
+const FORCE_SUB_APPROVAL_WAIT_MS = 2 * 60 * 1000;
+// Short in-candidate wait: auto-approve bots accept a join request within seconds.
+// Anything longer stalls the whole queue (every episode would wait 5+ min).
+const FORCE_SUB_QUICK_WAIT_MS = 30 * 1000;
+const FORCE_SUB_POLL_MS = 15_000;
+// A job blocked ONLY by a pending join approval is requeued (not failed) up to this
+// many times — a whole queued season would otherwise fail episode by episode while
+// a human approval sits unanswered.
+const MAX_APPROVAL_DEFERRALS = 8;
+// While an approval is outstanding the queue idles this long between probes instead
+// of marching every queued job through the same locked gate.
+const APPROVAL_HOLD_MS = 3 * 60 * 1000;
+let approvalHoldUntil = 0;
+const APPROVAL_STATUS_TEXT = 'Join request sent — waiting for the channel to approve it (auto-approve bots take a few seconds). Other sources will be tried meanwhile.';
 
 function cacheJoinStatus(key, status) {
   if (!key || (status !== 'joined' && status !== 'pending')) return;
   const prev = joinStatusCache.get(key);
   if (prev === 'joined') return; // never downgrade
   joinStatusCache.set(key, status);
+  saveJoinStatus();
+}
+
+// Telegram answers ImportChatInvite with FLOOD_WAIT_N (often 15+ min) after a burst of
+// joins. Remember it so we stop hammering and can wait it out instead of failing jobs.
+let inviteImportBlockedUntil = 0;
+function inviteImportBlockedMs() {
+  return Math.max(0, inviteImportBlockedUntil - Date.now());
+}
+function noteInviteFlood(secs) {
+  const ms = (secs > 0 ? secs : 60) * 1000;
+  inviteImportBlockedUntil = Math.max(inviteImportBlockedUntil, Date.now() + ms);
+  saveJoinStatus();
+}
+
+let joinSaveTimer = null;
+function saveJoinStatus() {
+  if (joinSaveTimer) return;
+  joinSaveTimer = setTimeout(() => {
+    joinSaveTimer = null;
+    const payload = { ...Object.fromEntries(joinStatusCache), __importBlockedUntil: inviteImportBlockedUntil };
+    fsp.writeFile(JOIN_DB, JSON.stringify(payload, null, 2) + '\n')
+      .catch((err) => console.warn(`Could not save join status: ${err.message}`));
+  }, 500);
+}
+
+async function loadJoinStatus() {
+  try {
+    const raw = JSON.parse(await fsp.readFile(JOIN_DB, 'utf8'));
+    for (const [key, status] of Object.entries(raw || {})) {
+      if (key === '__importBlockedUntil') {
+        inviteImportBlockedUntil = Number(status) || 0;
+        continue;
+      }
+      if (status === 'joined' || status === 'pending') joinStatusCache.set(key, status);
+    }
+  } catch { /* first run */ }
+}
+
+function floodWaitSeconds(err) {
+  const code = err?.errorMessage || err?.message || '';
+  const m = String(code).match(/FLOOD_WAIT_(d+)/i) || (err?.seconds != null ? [null, err.seconds] : null);
+  return m ? Number(m[1]) : (/FLOOD|WAIT/i.test(code) ? -1 : 0);
 }
 
 function listPendingJoinKeys() {
@@ -778,7 +950,15 @@ async function refreshInviteJoinStatus(tgClient, inviteHash) {
       cacheJoinStatus(inviteHash, 'joined');
       return 'joined';
     }
-  } catch { /* ignore — fall through to import */ }
+  } catch (err) {
+    const code = err.errorMessage || err.message || '';
+    if (/FLOOD|WAIT/i.test(code)) return joinStatusCache.get(inviteHash) || null;
+  }
+
+  // Request already sent — re-importing only triggers FLOOD_WAIT; CheckChatInvite
+  // above flips to ChatInviteAlready once the admin approves.
+  if (joinStatusCache.get(inviteHash) === 'pending') return 'pending';
+  if (inviteImportBlockedMs() > 0) return joinStatusCache.get(inviteHash) || null;
 
   try {
     await tgClient.invoke(new Api.messages.ImportChatInvite({ hash: inviteHash }));
@@ -847,9 +1027,7 @@ async function waitForPendingApprovals(tgClient, pendingRefs, onStatus, timeoutM
   while (Date.now() - started < timeoutMs) {
     const leftSec = Math.max(0, Math.ceil((timeoutMs - (Date.now() - started)) / 1000));
     if (onStatus) {
-      await onStatus(
-        `Waiting for Telegram channel approval… ${leftSec}s left. Open Telegram → approve the join request.`
-      );
+      await onStatus(`${APPROVAL_STATUS_TEXT} (${leftSec}s)`);
     }
 
     let joinedCount = 0;
@@ -897,6 +1075,17 @@ async function tryJoinInviteOrChannel(tgClient, urlOrUsername) {
 
   if (inviteHash) {
     try {
+      const info = await tgClient.invoke(new Api.messages.CheckChatInvite({ hash: inviteHash }));
+      if (info && (info.className === 'ChatInviteAlready' || info.chat)) {
+        cacheJoinStatus(cacheKey, 'joined');
+        return 'joined';
+      }
+    } catch { /* fall through to import */ }
+    if (inviteImportBlockedMs() > 0) {
+      console.warn(`Invite join skipped — Telegram flood cooldown ${Math.ceil(inviteImportBlockedMs() / 1000)}s left.`);
+      return null;
+    }
+    try {
       await tgClient.invoke(new Api.messages.ImportChatInvite({ hash: inviteHash }));
       cacheJoinStatus(cacheKey, 'joined');
       return 'joined';
@@ -911,8 +1100,13 @@ async function tryJoinInviteOrChannel(tgClient, urlOrUsername) {
         return 'pending';
       }
       if (/FLOOD|WAIT/i.test(code)) {
-        console.warn(`Telegram rate limit on invite join: ${code}`);
-        await sleep(5000);
+        const secs = floodWaitSeconds(err);
+        console.warn(`Telegram rate limit on invite join (${secs > 0 ? secs + 's' : code}) — skipping this source for now.`);
+        if (secs > 30 || secs < 0) {
+          noteInviteFlood(secs);
+          return null;
+        }
+        await sleep(Math.max(1000, secs * 1000));
         try {
           await tgClient.invoke(new Api.messages.ImportChatInvite({ hash: inviteHash }));
           cacheJoinStatus(cacheKey, 'joined');
@@ -961,7 +1155,9 @@ async function tryJoinInviteOrChannel(tgClient, urlOrUsername) {
  * Wait for a document/photo after kicking off an action.
  * When `anyPeer` is true, accept media from any chat (some bots deliver via a Files bot).
  */
-async function waitForPeerMedia(tgClient, peer, action, { timeoutMs = 20000, acceptForceSub = false, anyPeer = false } = {}) {
+async function waitForPeerMedia(tgClient, peer, action, { timeoutMs = 20000, acceptForceSub = false, anyPeer = false, sourceChat = null } = {}) {
+  const sourceChatId = sourceChat?.channelId != null ? String(sourceChat.channelId)
+    : sourceChat?.chatId != null ? String(sourceChat.chatId) : '';
   const entity = peer ? (typeof peer === 'string' ? await tgClient.getEntity(peer) : peer) : null;
   let resolveFn;
   const done = new Promise((resolve) => { resolveFn = resolve; });
@@ -976,7 +1172,17 @@ async function waitForPeerMedia(tgClient, peer, action, { timeoutMs = 20000, acc
   };
 
   const matchesPeer = (msg) => {
-    if (anyPeer || !entity) return true;
+    if (anyPeer || !entity) {
+      // "Any peer" means the file bot's reply, whose chat we don't know yet: an
+      // incoming DM, or a reply in the group we clicked in. Never a channel post —
+      // the account sits in busy movie channels, and one posting "Hello 2160p"
+      // mid-click once got saved as the Incendies download.
+      if (msg.out) return false;
+      const peerId = msg.peerId;
+      if (peerId?.userId != null) return true;
+      const chan = peerId?.channelId ?? peerId?.chatId;
+      return Boolean(sourceChatId && chan != null && String(chan) === sourceChatId);
+    }
     try {
       const peerId = msg.peerId;
       const entId = entity.id != null ? String(entity.id) : '';
@@ -1113,14 +1319,36 @@ async function handleForceSubAndRetry(tgClient, forceSubMsg, bot, payload, onSta
     };
   }
 
+  let lastGate = forceSubMsg;
   async function requestFileAfterJoin(attemptLabel) {
     if (onStatus) await onStatus(attemptLabel);
-    const media = await waitForPeerMedia(
+    const retryBtn = flattenButtons(lastGate).find((btn) => !btn.url
+      && /trys*again|retry|refresh|check|verify|joined|done|continue|gets*file/i.test(btn.text || ''));
+    let media = null;
+    if (retryBtn) {
+      media = await waitForPeerMedia(
+        tgClient,
+        bot,
+        () => lastGate.click({ i: retryBtn.index }).catch((err) => {
+          console.warn(`Retry button click failed (${retryBtn.text}): ${err.errorMessage || err.message}`);
+        }),
+        { timeoutMs: 12000, acceptForceSub: true, anyPeer: true }
+      );
+      if (media && messageHasDownloadableMedia(media)) return { ok: true, message: media };
+      if (media && isForceSubMessage(media)) {
+        // The bot answered the retry button with the join gate again — sending
+        // /start on top of that just counts another "try" against its flood guard.
+        lastGate = media;
+        return { ok: false, stillGated: true };
+      }
+    }
+    media = await waitForPeerMedia(
       tgClient,
       bot,
       () => tgClient.sendMessage(bot, { message: `/start ${payload}` }),
       { timeoutMs: 22000, acceptForceSub: true, anyPeer: true }
     );
+    if (media && isForceSubMessage(media)) lastGate = media;
 
     if (media && messageHasDownloadableMedia(media)) {
       return { ok: true, message: media };
@@ -1186,30 +1414,44 @@ async function handleForceSubAndRetry(tgClient, forceSubMsg, bot, payload, onSta
     return { ok: false };
   }
 
-  // Quick retries right after join / join-request
-  for (let attempt = 0; attempt < 3; attempt++) {
-    await sleep(attempt === 0 ? 2500 : 4500);
-    const result = await requestFileAfterJoin(
-      attempt === 0
-        ? 'Re-requesting file after joining update channel…'
-        : `Retry ${attempt + 1}/3 after join…`
-    );
+  // Re-request after join. One try normally does it; every extra /start while the
+  // gate is still up counts against the file bot's own flood guard ("Too many
+  // tries. Please try again later."), which then locks us out entirely — so we
+  // only try again when something actually changed (a new channel got joined).
+  //
+  // Pending join REQUESTS still get the one re-request: most force-sub bots treat
+  // "requested to join" as subscribed, so a single /start right after the request
+  // is how these downloads actually succeed. (It's the repeats that flood.)
+  const joinedOutright = joinedLinks.some((l) => !pendingRefs.includes(l));
+  {
+    // Give an auto-approve / request-counts-as-joined bot a beat to notice.
+    await sleep(pending && !joinedOutright ? 5000 : 2500);
+    const joinsBefore = joinedLinks.length;
+    const result = await requestFileAfterJoin('Re-requesting file after join request…');
     if (result.ok) return result;
+    // Second (final) quick try only when something real changed since.
+    if (!result.stillGated || joinedLinks.length > joinsBefore || joinedOutright) {
+      await sleep(4500);
+      const second = await requestFileAfterJoin('Retry 2/2 after join…');
+      if (second.ok) return second;
+    }
   }
 
   // Join-request channels need a human approval in Telegram — wait and poll,
   // then automatically re-request the file (no manual Retry needed if approved in time).
   if (pending && pendingRefs.length) {
-    const approved = await waitForPendingApprovals(tgClient, pendingRefs, onStatus);
+    const approved = await waitForPendingApprovals(tgClient, pendingRefs, onStatus, FORCE_SUB_QUICK_WAIT_MS);
     if (approved) {
-      for (let attempt = 0; attempt < 4; attempt++) {
+      for (let attempt = 0; attempt < 2; attempt++) {
         await sleep(attempt === 0 ? 1500 : 3500);
+        const joinsBefore = joinedLinks.length;
         const result = await requestFileAfterJoin(
           attempt === 0
             ? 'Channel approved — downloading file…'
-            : `Retry ${attempt + 1}/4 after approval…`
+            : 'Retry 2/2 after approval…'
         );
         if (result.ok) return result;
+        if (result.stillGated && joinedLinks.length === joinsBefore) break;
       }
     }
   }
@@ -1218,7 +1460,7 @@ async function handleForceSubAndRetry(tgClient, forceSubMsg, bot, payload, onSta
     return {
       ok: false,
       pending: true,
-      reason: 'Update-channel join request is pending approval. Approve it in Telegram — the bot will keep waiting, or click Retry after you approve.',
+      reason: 'Update-channel join request is pending approval by the channel admin — trying other sources.',
     };
   }
   return { ok: false, pending: false, reason: 'Still blocked by force-subscribe after joining.' };
@@ -1258,7 +1500,7 @@ async function obtainMediaFromButton(tgClient, message, buttonIndex, onStatus, d
         clickError = err;
       }
     },
-    { timeoutMs: 22000, acceptForceSub: true, anyPeer: true }
+    { timeoutMs: 22000, acceptForceSub: true, anyPeer: true, sourceChat: message.peerId }
   );
 
   if (clickError) {
@@ -1273,7 +1515,7 @@ async function obtainMediaFromButton(tgClient, message, buttonIndex, onStatus, d
     // Some bots return an invite URL in the callback answer
     const joinStatus = await tryJoinInviteOrChannel(tgClient, clickResult.url).catch(() => null);
     if (joinStatus === 'pending') {
-      const approved = await waitForPendingApprovals(tgClient, [clickResult.url], onStatus);
+      const approved = await waitForPendingApprovals(tgClient, [clickResult.url], onStatus, FORCE_SUB_QUICK_WAIT_MS);
       if (approved && depth < 2) {
         await sleep(1500);
         return obtainMediaFromButton(tgClient, message, buttonIndex, onStatus, depth + 1);
@@ -1335,8 +1577,11 @@ async function obtainMediaFromButton(tgClient, message, buttonIndex, onStatus, d
     await sleep(2000);
 
     if (sawPending && pendingRefs.length) {
-      const approved = await waitForPendingApprovals(tgClient, pendingRefs, onStatus);
-      if (!approved && depth >= 1) {
+      const approved = await waitForPendingApprovals(tgClient, pendingRefs, onStatus, FORCE_SUB_QUICK_WAIT_MS);
+      if (!approved) {
+        // Still waiting on a human approval — re-clicking now only replays the
+        // same join gate (and burns the file bot's flood budget). The job's
+        // source loop retries pending candidates once the approval lands.
         return {
           ok: false,
           pending: true,
@@ -1359,7 +1604,7 @@ async function obtainMediaFromButton(tgClient, message, buttonIndex, onStatus, d
       tgClient,
       null,
       () => message.click({ i: buttonIndex }),
-      { timeoutMs: 22000, acceptForceSub: true, anyPeer: true }
+      { timeoutMs: 22000, acceptForceSub: true, anyPeer: true, sourceChat: message.peerId }
     );
     if (retryMedia && messageHasDownloadableMedia(retryMedia)) {
       return { ok: true, message: retryMedia };
@@ -1636,7 +1881,7 @@ async function downloadMediaToFolder(message, jobId, downloadFolder) {
   let destPath = null;
 
   try {
-    const tgClient = client || await connect();
+    const tgClient = await connect();
     // Always persist to Saved Messages first — bots erase the original quickly
     const savedMessage = await forwardToSavedMessages(
       tgClient,
@@ -1651,8 +1896,28 @@ async function downloadMediaToFolder(message, jobId, downloadFolder) {
     }
     filename = filename.replace(/[<>:"/\\|?*]/g, '_');
 
-    await fsp.mkdir(downloadFolder, { recursive: true });
-    destPath = path.join(downloadFolder, filename);
+    // Episodes live in "<Show>/Season NN/" so the library can group them into one
+    // show tile; the filename always carries SxxExx so the server can parse it.
+    let targetDir = downloadFolder;
+    if (job.mediaType === 'webseries' && job.season != null) {
+      const showName = String(job.title || job.movieName || 'Series')
+        .replace(/[<>:"/\\|?*]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .replace(/\b\w/g, (c) => c.toUpperCase());
+      // jobDownloadFolder() already points season jobs at "<root>/<Show>"; only add
+      // the season folder then, otherwise build the whole "<Show>/Season NN" path.
+      const alreadyInShowDir = path.basename(downloadFolder).toLowerCase() === showName.toLowerCase();
+      targetDir = alreadyInShowDir
+        ? path.join(downloadFolder, `Season ${pad2(job.season)}`)
+        : path.join(downloadFolder, showName, `Season ${pad2(job.season)}`);
+      const hasEpisodeTag = /\bS\d{1,2}[ ._-]?E\d{1,3}\b|\b\d{1,2}x\d{2,3}\b/i.test(filename);
+      if (!hasEpisodeTag && job.episode != null) {
+        filename = `${showName} S${pad2(job.season)}E${pad2(job.episode)} - ${filename}`;
+      }
+    }
+    await fsp.mkdir(targetDir, { recursive: true });
+    destPath = path.join(targetDir, filename);
 
     // Track this path so the email watcher skips partial files.
     activeDownloadPaths.add(destPath);
@@ -1723,7 +1988,7 @@ async function downloadMediaToFolder(message, jobId, downloadFolder) {
     console.log(`Movie downloaded: ${destPath}`);
 
     if (onDownloadComplete) {
-      try { await onDownloadComplete(destPath); } catch (err) { console.warn(`Download-complete callback failed: ${err.message}`); }
+      try { await onDownloadComplete(destPath, jobs.find((j) => j.id === jobId)); } catch (err) { console.warn(`Download-complete callback failed: ${err.message}`); }
     }
 
     return destPath;
@@ -1869,7 +2134,8 @@ function jobDownloadFolder(job, config) {
   if (job.downloadFolder) return job.downloadFolder;
   const root = config.downloadFolder || 'D:\\Movies';
   if (job.mediaType === 'webseries' && job.title) {
-    return path.join(root, sanitizeFolderName(job.title));
+    // Title-cased so the library folder reads "True Detective", not what was typed.
+    return path.join(root, sanitizeFolderName(String(job.title).replace(/\b\w/g, (c) => c.toUpperCase())));
   }
   return root;
 }
@@ -1899,7 +2165,18 @@ function pickBestEpisodeCandidates(results, season) {
 function buildOrderedEpisodePlan(bestByEpisode) {
   const found = [...bestByEpisode.keys()].filter((ep) => Number.isInteger(ep) && ep >= 1);
   if (!found.length) return [];
-  const maxEp = Math.min(60, Math.max(...found));
+  // One or two mislabeled hits (an "E42" in a 24-episode season) would fabricate a
+  // long tail of phantom episode jobs. Ignore a tiny island of episode numbers
+  // sitting far above the rest of the found range.
+  const sorted = [...found].sort((a, b) => a - b);
+  for (let i = sorted.length - 1; i > 0; i--) {
+    if (sorted[i] - sorted[i - 1] > 8) {
+      const islandSize = sorted.length - i;
+      if (islandSize <= 2) sorted.length = i;
+      break;
+    }
+  }
+  const maxEp = Math.min(60, sorted[sorted.length - 1]);
   const plan = [];
   for (let ep = 1; ep <= maxEp; ep += 1) {
     const hit = bestByEpisode.get(ep) || null;
@@ -1949,6 +2226,7 @@ async function enqueueEpisodeJobsFromDiscover(parentJob, plan) {
       downloadFolder: parentJob.downloadFolder,
       jobKind: 'download',
       parentJobId: parentJob.id,
+      addedBy: parentJob.addedBy || '',
       preferredResult: item.preferredResult || undefined,
       state: JOB_STATES.QUEUED,
       status: 'Queued…',
@@ -1975,13 +2253,16 @@ async function executeDiscoverJob(job) {
   const query = jobSearchQuery(job);
   await updateJob(job.id, { state: JOB_STATES.SEARCHING, status: `Searching season: "${query}"…` });
 
-  const results = await searchMovie(query, {
+  const results = await withTimeout(searchMovie(query, {
     mediaType: 'webseries',
     quality: job.quality || 'Best',
     season: job.season,
     episode: null,
     title: job.title,
     matchTitle: job.title,
+  }), 3 * 60 * 1000, 'Telegram search').catch(async (err) => {
+    if (/timed out/.test(err.message)) await dropClient();
+    throw err;
   });
 
   if (!results.length) {
@@ -2054,14 +2335,43 @@ async function executeJob(job) {
       status: `Searching for "${query}"…`,
     });
 
-    const results = await searchMovie(query, {
+    const searchOpts = {
       mediaType: job.mediaType || 'movie',
       quality: job.quality || 'Best',
       season: job.season != null ? job.season : null,
       episode: job.episode != null ? job.episode : null,
       title: job.title,
       matchTitle: job.title || query,
-    });
+    };
+    // A connection that dies mid-search leaves Telegram calls pending forever, so
+    // cap the search and retry once on a fresh connection before giving up.
+    const SEARCH_TIMEOUT_MS = 3 * 60 * 1000;
+    let results;
+    // "Best" = 1080p BluRay. Filter bots only list their first page, so a bare
+    // "rrr telugu" returned 720p rips; ask for 1080p and let scoring pick BluRay.
+    const wantsBest1080 = searchOpts.mediaType === 'movie' && searchOpts.quality === 'Best'
+      && !/\b(480p|720p|1080p|1440p|2160p|4k)\b/i.test(query);
+    if (wantsBest1080) {
+      const bestQuery = `${query} 1080p`;
+      await updateJob(job.id, { status: `Searching for "${bestQuery}"…` });
+      const found = await withTimeout(searchMovie(bestQuery, searchOpts), SEARCH_TIMEOUT_MS, 'Telegram search')
+        .catch((err) => { console.warn(`1080p search failed for "${query}": ${err.message}`); return []; });
+      if (found.some((r) => /1080p/i.test(`${r.text || ''} ${r.buttonText || ''} ${r.fileName || ''}`))) results = found;
+      else await updateJob(job.id, { status: `No 1080p copy — searching for "${query}"…` });
+    }
+    if (!results) {
+      try {
+        results = await withTimeout(searchMovie(query, searchOpts), SEARCH_TIMEOUT_MS, 'Telegram search');
+      } catch (err) {
+        if (!/timed out/.test(err.message)) throw err;
+        console.warn(`${err.message} for "${query}" — reconnecting and retrying once.`);
+        await dropClient();
+        const cur = jobs.find((j) => j.id === job.id);
+        if (cur && cur.state === JOB_STATES.CANCELLED) return;
+        await updateJob(job.id, { status: `Reconnecting to Telegram — searching for "${query}" again…` });
+        results = await withTimeout(searchMovie(query, searchOpts), SEARCH_TIMEOUT_MS, 'Telegram search');
+      }
+    }
     if (!results.length) {
       await updateJob(job.id, {
         state: JOB_STATES.FAILED,
@@ -2077,10 +2387,12 @@ async function executeJob(job) {
       results: results.slice(0, 15),
     });
 
-    // Rank: prefer direct media (no force-sub), then score, then buttons.
+    // Rank by score (quality + source) first; a direct file only breaks ties. Sorting
+    // media first let a 720p attachment beat a 1080p BluRay button. Failed buttons
+    // fall through to the next attempt anyway.
     const ranked = [...results].sort((a, b) => {
       const mediaRank = (r) => (r.kind === 'media' || r.hasMedia ? 3 : r.kind === 'button' ? 2 : 0);
-      return mediaRank(b) - mediaRank(a) || b.score - a.score || (b.date || '').localeCompare(a.date || '');
+      return b.score - a.score || mediaRank(b) - mediaRank(a) || (b.date || '').localeCompare(a.date || '');
     });
 
     // Prefer a discover-picked candidate first when present
@@ -2133,6 +2445,38 @@ async function executeJob(job) {
       return message;
     }
 
+    const FLOOD_MAX_WAIT_MS = 25 * 60 * 1000;
+    for (let pass = 0; pass < 2; pass++) {
+    if (pass === 1) {
+      // Every source needed a channel join and Telegram is rate-limiting joins.
+      // Waiting here (instead of failing E01, E02, … one after another) keeps the
+      // season download hands-free.
+      const waitMs = inviteImportBlockedMs();
+      if (waitMs <= 0 || waitMs > FLOOD_MAX_WAIT_MS) break;
+      const until = Date.now() + waitMs + 3000;
+      while (Date.now() < until) {
+        const cur = jobs.find((j) => j.id === job.id);
+        if (cur && cur.state === JOB_STATES.CANCELLED) return;
+        const left = Math.ceil((until - Date.now()) / 1000);
+        await updateJob(job.id, {
+          state: JOB_STATES.JOINING_CHANNEL,
+          status: `Telegram is rate-limiting channel joins — retrying in ${Math.floor(left / 60)}m ${left % 60}s…`,
+        });
+        await sleep(Math.min(10_000, Math.max(1000, until - Date.now())));
+      }
+      // Filter-bot result messages auto-delete within minutes, so the candidates we
+      // hold are stale (MESSAGE_ID_INVALID). Put the job back at the front of the
+      // queue so it runs a fresh search now that joins are allowed again.
+      await updateJob(job.id, {
+        state: JOB_STATES.QUEUED,
+        status: 'Cooldown over — searching again…',
+        progress: 0,
+        queueOrder: -1,
+        selectedResult: undefined,
+        error: undefined,
+      });
+      return;
+    }
     for (const candidate of attempts) {
       // Stop if the job was cancelled while searching / opening links.
       const currentJob = jobs.find((j) => j.id === job.id);
@@ -2205,6 +2549,9 @@ async function executeJob(job) {
       }
     }
 
+    if (pass === 0 && inviteImportBlockedMs() <= 0) break; // not flood-blocked: no point retrying
+    }
+
     // Last resort: if every source needed a pending join approval, wait once more
     // then retry the first pending candidate (user may have approved mid-loop).
     if (pendingCandidate) {
@@ -2235,6 +2582,26 @@ async function executeJob(job) {
           errors.push(err.message);
         }
       }
+    }
+
+    // Blocked on a human approving the update-channel join: requeue and idle the
+    // queue rather than failing this (and then every following) episode.
+    const currentJob = jobs.find((j) => j.id === job.id);
+    if (pendingCandidate && currentJob && currentJob.state !== JOB_STATES.CANCELLED) {
+      const deferrals = (Number(currentJob.approvalDeferrals) || 0) + 1;
+      if (deferrals <= MAX_APPROVAL_DEFERRALS) {
+        approvalHoldUntil = Date.now() + APPROVAL_HOLD_MS;
+        await updateJob(job.id, {
+          state: JOB_STATES.QUEUED,
+          approvalDeferrals: deferrals,
+          queueOrder: nextQueueOrder(),
+          progress: 0,
+          status: `Waiting for the update channel to approve the join request — retrying automatically (${deferrals}/${MAX_APPROVAL_DEFERRALS}).`,
+          error: '',
+        });
+        return;
+      }
+      errors.push('Gave up waiting for the update-channel join approval — approve it in Telegram, then Retry.');
     }
 
     const detail = errors.filter(Boolean).slice(0, 3).join(' | ') || 'No downloadable file found';
@@ -2269,6 +2636,7 @@ const ACTIVE_STATES = new Set([
 
 let activeJobId = null;
 let pumpRunning = false;
+let pumpGen = 0;
 
 function isActiveState(state) {
   return ACTIVE_STATES.has(state);
@@ -2321,8 +2689,10 @@ async function refreshQueueStatuses() {
 async function pumpQueue() {
   if (pumpRunning) return;
   pumpRunning = true;
+  const myGen = pumpGen;
   try {
     while (true) {
+      if (myGen !== pumpGen) return; // a watchdog restart took over
       if (activeJobId) {
         const current = jobs.find((j) => j.id === activeJobId);
         if (current && (isActiveState(current.state) || current.state === JOB_STATES.QUEUED)) {
@@ -2348,7 +2718,34 @@ async function pumpQueue() {
         break;
       }
 
-      const next = queued[0];
+      // Jobs already deferred on a pending join approval idle behind the hold and
+      // the channel is polled instead — but a fresh job (a movie, a different show)
+      // may use ungated sources, so it jumps the hold and runs normally.
+      // waitForPendingApprovals returns the moment the approval lands.
+      let next = queued[0];
+      if (approvalHoldUntil > Date.now() && listPendingJoinKeys().length) {
+        const fresh = queued.find((j) => !j.approvalDeferrals);
+        if (!fresh) {
+          await refreshQueueStatuses();
+          await saveJobs();
+          emitJobs();
+          try {
+            const tgClient = await connect();
+            const approved = await waitForPendingApprovals(
+              tgClient,
+              listPendingJoinKeys(),
+              null,
+              Math.max(5000, approvalHoldUntil - Date.now())
+            );
+            if (approved) console.log('Update-channel join approved — resuming the download queue.');
+          } catch (err) {
+            console.warn(`Approval hold check failed: ${err.message}`);
+          }
+          approvalHoldUntil = 0;
+          continue;
+        }
+        next = fresh;
+      }
       activeJobId = next.id;
       await updateJob(next.id, {
         state: JOB_STATES.SEARCHING,
@@ -2376,14 +2773,47 @@ async function pumpQueue() {
       }
     }
   } finally {
-    pumpRunning = false;
-    const hasQueued = jobs.some((j) => j.state === JOB_STATES.QUEUED);
-    const hasActive = jobs.some((j) => isActiveState(j.state));
-    if (hasQueued && !hasActive && !activeJobId) {
-      setImmediate(() => {
-        pumpQueue().catch((err) => console.error(`Queue pump error: ${err.message}`));
-      });
+    if (myGen === pumpGen) {
+      pumpRunning = false;
+      const hasQueued = jobs.some((j) => j.state === JOB_STATES.QUEUED);
+      const hasActive = jobs.some((j) => isActiveState(j.state));
+      if (hasQueued && !hasActive && !activeJobId) {
+        setImmediate(() => {
+          pumpQueue().catch((err) => console.error(`Queue pump error: ${err.message}`));
+        });
+      }
     }
+  }
+}
+
+/**
+ * Self-heal a stuck queue. The pump normally re-runs itself when a job ends, but a
+ * download that never rejects (e.g. a cancel that the transport didn't surface) can
+ * leave `activeJobId` / `pumpRunning` pointing at a dead job while queued movies wait
+ * forever. This detects that precisely — activeJobId set to a job that is missing or
+ * no longer in an active state, or an idle pump with queued work — and restarts.
+ */
+function forceRestartQueue() {
+  pumpGen += 1;        // neutralise any wedged pump run
+  pumpRunning = false;
+  activeJobId = null;
+  pumpQueue().catch((err) => console.error(`Queue restart error: ${err.message}`));
+}
+
+function healQueue() {
+  const hasQueued = jobs.some((j) => j.state === JOB_STATES.QUEUED);
+  if (!hasQueued) return;
+  if (activeJobId) {
+    const cur = jobs.find((j) => j.id === activeJobId);
+    if (cur && isActiveState(cur.state)) return; // a real download is in flight
+    console.log('Queue watchdog: active slot points at a finished/missing job — restarting queue.');
+    forceRestartQueue();
+    return;
+  }
+  const anyActive = jobs.some((j) => isActiveState(j.state));
+  if (!anyActive) {
+    // Queued work but nothing running and no owner — kick the pump.
+    pumpQueue().catch((err) => console.error(`Queue pump error: ${err.message}`));
   }
 }
 
@@ -2459,6 +2889,7 @@ async function createJob(input) {
     downloadFolder,
     jobKind,
     parentJobId: opts.parentJobId || null,
+    addedBy: String(opts.addedBy || '').trim(),
     state: JOB_STATES.QUEUED,
     status: 'Queued…',
     progress: 0,
@@ -2480,6 +2911,7 @@ async function createJob(input) {
 }
 
 async function getJobs() {
+  healQueue();
   const active = jobs.filter((j) => isActiveState(j.state));
   const queued = getQueuedJobs();
   const done = jobs
@@ -2552,6 +2984,9 @@ async function cancelJob(id) {
     }
   }
 
+  // The running download should reject on its own, but if it doesn't (a transport that
+  // swallows the cancel), the watchdog restarts the queue so the next job still starts.
+  setImmediate(healQueue);
   return job;
 }
 
@@ -2572,6 +3007,8 @@ async function deleteJob(id) {
   await refreshQueueStatuses();
   await saveJobs();
   emitJobs();
+  // Deleting the active/queued job must not strand the rest of the queue.
+  setImmediate(healQueue);
   return true;
 }
 
@@ -2659,6 +3096,7 @@ async function listDialogs() {
 // ---------- Init ----------
 async function init() {
   await loadJobs();
+  await loadJoinStatus();
 
   // Recover downloads interrupted by a restart — put them back in the queue.
   let changed = false;

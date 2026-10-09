@@ -7,6 +7,7 @@ data/settings.json
 data/thumbs/
 data/seek-previews/
 data/hls/
+data/packages/
 data/known-movies.json
 data/telegram-jobs.json
 data/telegram-session.json
@@ -17,5 +18,26 @@ data/password-resets.json
 allowed-ips.json
 admin-ips.json
 cloudflared.token
+tools/packager*
+tools/*.exe
+tools/*.download
 *.log
 *.lnk
+public/Cinewave.apk
+public/CinewaveTV.apk
+tools/jellyfin-ffmpeg/
+tools/ffmpeg/
+.claude/
+# Runtime state written by the server
+data/*.tmp
+data/telegram-jobs.json.*
+data/audio-langs.json
+data/metadata/
+data/movie-added-by.json
+data/movie-requests.json
+data/my-list.json
+data/presence.json
+data/progress.json
+data/subtitles/
+data/telegram-join-status.json
+data/title-overrides.json

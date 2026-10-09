@@ -20,6 +20,9 @@
   let resetToken = '';
 
   const params = new URLSearchParams(window.location.search);
+  // Signing in for the Android app (a Custom Tab opened by /app-auth/start): after sign-in,
+  // /app-auth/finish hands the session back to the app instead of opening the site here.
+  const afterLogin = params.get('handoff') === '1' ? '/app-auth/finish' : '/';
   const resetFromUrl = (params.get('reset') || '').trim();
   if (resetFromUrl) {
     mode = 'reset';
@@ -315,7 +318,7 @@
         mode === 'signup' ? 'Account ready.' : mode === 'reset' ? 'Password updated.' : 'Signed in.',
         'ok',
       );
-      window.location.href = '/';
+      window.location.href = afterLogin;
     } catch (err) {
       setStatus(err.message || 'Something went wrong.', 'error');
       if (submitBtn) submitBtn.disabled = false;
@@ -323,4 +326,96 @@
   });
 
   applyMode();
+
+  // —— Sign in with Google ——
+  // Only appears when an OAuth client ID is configured (data/settings.json →
+  // googleAuth.clientId). Absent that, this whole block no-ops and the page is
+  // exactly the email/password form it was before.
+  const googleAuth = document.querySelector('#google-auth');
+  const googleHost = document.querySelector('#google-btn');
+
+  function loadScript(src) {
+    return new Promise((resolve, reject) => {
+      if (document.querySelector(`script[src="${src}"]`)) { resolve(); return; }
+      const el = document.createElement('script');
+      el.src = src; el.async = true; el.defer = true;
+      el.onload = () => resolve();
+      el.onerror = () => reject(new Error('load failed'));
+      document.head.append(el);
+    });
+  }
+  const isDark = () => document.documentElement.dataset.resolved === 'dark';
+
+  function onGoogleCredential(response) {
+    const credential = response && response.credential;
+    if (!credential) return;
+    setStatus('Signing in with Google…');
+    fetch('/api/auth/google', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ credential }),
+    })
+      .then(async (r) => ({ ok: r.ok, data: await r.json().catch(() => ({})) }))
+      .then(({ ok, data }) => {
+        if (ok && data.ok) { window.location.href = afterLogin; return; }
+        if (data.pendingApproval) {
+          setStatus(data.error || 'Access requested — an admin must approve you before you can sign in.', 'ok');
+          return;
+        }
+        setStatus(data.error || 'Google sign-in failed.', 'error');
+      })
+      .catch(() => setStatus('Network error during Google sign-in.', 'error'));
+  }
+
+  // Redirect-mode outcome comes back as /login?google=pending|error&msg=…
+  const googleResult = params.get('google');
+  if (googleResult) {
+    const msg = (params.get('msg') || '').trim();
+    if (googleResult === 'pending') setStatus(msg || 'Access requested — an admin must approve you before you can sign in.', 'ok');
+    else setStatus(msg || 'Google sign-in failed.', 'error');
+    try { history.replaceState(null, '', window.location.pathname); } catch { /* ignore */ }
+  }
+
+  async function initGoogle() {
+    if (!googleAuth || !googleHost) return;
+    let cfg = null;
+    try { cfg = await fetch('/api/auth/config').then((r) => r.json()); } catch { return; }
+    if (!cfg || !cfg.google || !cfg.google.enabled || !cfg.google.clientId) return;
+    try {
+      await loadScript('https://accounts.google.com/gsi/client');
+    } catch { return; }
+    if (!(window.google && window.google.accounts && window.google.accounts.id)) return;
+    try {
+      // Popup mode breaks on phones and inside the Android app's WebView: the
+      // popup opens as a new tab with no window.opener and sits blank on
+      // accounts.google.com/gsi/transform. Redirect mode has Google POST the
+      // credential straight to the server instead, which works everywhere.
+      const useRedirect = /Android|iPhone|iPad|iPod|Mobile|wv\)/i.test(navigator.userAgent)
+        || (window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+      window.google.accounts.id.initialize({
+        client_id: cfg.google.clientId,
+        callback: onGoogleCredential,
+        ux_mode: useRedirect ? 'redirect' : 'popup',
+        login_uri: useRedirect ? `${window.location.origin}/api/auth/google/redirect` : undefined,
+        auto_select: false,
+        itp_support: true,
+      });
+      // Size the button to the form so it lines up with the fields; GIS wants an
+      // integer 200–400. filled_black matches our dark theme (filled_blue renders a
+      // pale card that clashes); outline is the clean choice on a light background.
+      const hostW = Math.round(googleHost.getBoundingClientRect().width) || 320;
+      const width = Math.min(400, Math.max(240, hostW));
+      window.google.accounts.id.renderButton(googleHost, {
+        type: 'standard',
+        theme: isDark() ? 'filled_black' : 'outline',
+        size: 'large',
+        shape: 'pill',
+        text: 'continue_with',
+        logo_alignment: 'center',
+        width,
+      });
+      googleAuth.hidden = false;
+    } catch { /* leave it hidden — email/password still works */ }
+  }
+  initGoogle();
 })();

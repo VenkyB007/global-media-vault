@@ -25,7 +25,10 @@ $env:AUTH_MODE = "password"
 # $env:SMTP_PASS = "your-16-char-app-password"
 # $env:RESEND_API_KEY = "re_..."
 # HLS efficiency (defaults are fine for a home vault PC):
-# $env:HLS_MAX_SESSIONS = "1"          # concurrent ffmpeg HLS jobs
+$env:HLS_MAX_SESSIONS = "6"            # concurrent live transcodes (only used for
+                                       # movies not yet packaged). Measured: this GPU
+                                       # sustains 5+ concurrent NVENC sessions, and at
+                                       # 1 a second viewer used to evict the first.
 # $env:HLS_VIDEO_ENCODER = ""          # auto: copy H.264 when possible, else nvenc/amf/qsv/libx264
 # # force examples: "copy" | "h264_nvenc" | "h264_amf" | "h264_qsv" | "libx264"
 # Telegram download speed (defaults use near-max bandwidth):

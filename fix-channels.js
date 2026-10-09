@@ -1,5 +1,5 @@
-const fs = require('fs');
-const f = 'd:\\apps\\global-media-vault\\telegram-bot\\index.js';
+﻿const fs = require('fs');
+const f = 'd:\\apps\\cinewave\\telegram-bot\\index.js';
 let c = fs.readFileSync(f, 'utf8');
 
 // Use regex to find and replace the movieChannels handling block

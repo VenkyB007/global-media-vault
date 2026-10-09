@@ -86,6 +86,8 @@ async function handleCreateJob(body) {
   const opts = {
     title,
     mediaType,
+    // Set by the server route from the authenticated identity, never by the client.
+    addedBy: String(body.addedBy || '').trim(),
   };
 
   if (mediaType === 'movie') {

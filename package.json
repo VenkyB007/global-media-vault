@@ -6,11 +6,15 @@
   "scripts": {
     "start": "node server.js",
     "test": "node --test",
-    "session": "node telegram-bot/generate-session.js"
+    "session": "node telegram-bot/generate-session.js",
+    "build:legacy": "node tools/build-legacy.js --force"
   },
   "dependencies": {
     "archiver": "^8.0.0",
     "nodemailer": "^9.0.3",
     "telegram": "^2.26.22"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
   }
 }
