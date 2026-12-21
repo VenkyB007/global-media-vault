@@ -61,14 +61,13 @@
     return Math.min(len - 1, Math.floor(r * len));
   }
 
-  /** Indices the reel shows: at least two full rounds, ending on target. */
+  /** Indices the reel shows, ending on target: two full rounds of a small pool,
+      the last ~28 neighbours of the target in a big one (a spin stays a few seconds). */
   function reelSteps(len, target) {
     if (!len || target < 0) return [];
     var steps = [];
-    var rounds = Math.max(2, Math.ceil(12 / len));
-    var total = rounds * len + target + 1;
-    for (var i = 1; i <= total; i++) steps.push(i % len);
-    if (steps[steps.length - 1] !== target) steps.push(target);
+    var total = len * 2 <= 28 ? Math.max(2, Math.ceil(12 / len)) * len + target + 1 : 28;
+    for (var i = total - 1; i >= 0; i--) steps.push(((target - i) % len + len) % len);
     return steps;
   }
 
