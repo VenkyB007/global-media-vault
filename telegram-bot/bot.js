@@ -232,6 +232,8 @@ let scoreContext = {
   season: null,
   episode: null,
   matchTitle: '',
+  language: '',
+  year: null,
 };
 
 function setScoreContext(ctx = {}) {
@@ -241,8 +243,98 @@ function setScoreContext(ctx = {}) {
     season: null,
     episode: null,
     matchTitle: '',
+    language: '',
+    year: null,
     ...ctx,
   };
+}
+
+// Audio languages that show up in release names. A series title typed as
+// "Least eligible bachelor telugu" keeps "telugu" as the wanted audio rather than
+// as part of the show name: the files for the Telugu original carry no language
+// tag at all, so a title match on "telugu" would have thrown them away.
+const AUDIO_LANGUAGES = [
+  'telugu', 'tamil', 'hindi', 'malayalam', 'kannada', 'english', 'bengali', 'marathi',
+  'punjabi', 'gujarati', 'odia', 'korean', 'japanese', 'spanish', 'french',
+];
+const AUDIO_LANGUAGE_RE = new RegExp(`\\b(${AUDIO_LANGUAGES.join('|')})\\b`, 'gi');
+
+/** Split "Family Man telugu" into { title: 'Family Man', language: 'Telugu' }. */
+function extractLanguageFromTitle(title) {
+  const raw = String(title || '').trim();
+  const found = raw.match(AUDIO_LANGUAGE_RE) || [];
+  if (!found.length) return { title: raw, language: '' };
+  const cleaned = raw.replace(AUDIO_LANGUAGE_RE, ' ').replace(/\s+/g, ' ').trim();
+  // Never strip the whole title (a show literally called "English").
+  if (!cleaned) return { title: raw, language: '' };
+  const lang = found[0].toLowerCase();
+  return { title: cleaned, language: lang.charAt(0).toUpperCase() + lang.slice(1) };
+}
+
+/** Prefer files in the wanted audio; sink files that only name a different one. */
+function languageBonus(text) {
+  const wanted = String(scoreContext.language || '').toLowerCase();
+  if (!wanted) return 0;
+  const named = new Set((String(text || '').match(AUDIO_LANGUAGE_RE) || []).map((l) => l.toLowerCase()));
+  if (named.has(wanted)) return 12;
+  if (named.size) return -8;
+  return 0;
+}
+
+// ffprobe audio-stream tags → language names used in AUDIO_LANGUAGES.
+const ISO_AUDIO_LANGS = {
+  telugu: ['tel', 'te'], tamil: ['tam', 'ta'], hindi: ['hin', 'hi'], malayalam: ['mal', 'ml'],
+  kannada: ['kan', 'kn'], english: ['eng', 'en'], bengali: ['ben', 'bn'], marathi: ['mar', 'mr'],
+  punjabi: ['pan', 'pa'], gujarati: ['guj', 'gu'], odia: ['ori', 'ory', 'or'], korean: ['kor', 'ko'],
+  japanese: ['jpn', 'ja'], spanish: ['spa', 'es'], french: ['fra', 'fre', 'fr'],
+};
+
+function resolveFfprobe() {
+  const override = String(process.env.FFPROBE_PATH || '').trim();
+  if (override) return override;
+  const bundled = path.join(__dirname, '..', 'tools', 'ffmpeg', process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe');
+  return fs.existsSync(bundled) ? bundled : 'ffprobe';
+}
+
+/**
+ * Which audio languages a downloaded file carries, by stream tag (ISO code or a
+ * title such as "Telugu"). Unknown/untagged streams are reported as ''.
+ */
+async function probeAudioLanguages(filePath) {
+  const { execFile } = require('node:child_process');
+  const args = ['-v', 'error', '-select_streams', 'a', '-show_entries', 'stream_tags=language,title', '-of', 'json', filePath];
+  const out = await new Promise((resolve, reject) => {
+    execFile(resolveFfprobe(), args, { timeout: 60_000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
+  });
+  const streams = (JSON.parse(out || '{}').streams || []);
+  return streams.map((s) => {
+    const tags = s.tags || {};
+    const code = String(tags.language || '').toLowerCase();
+    const title = String(tags.title || '').toLowerCase();
+    for (const [name, codes] of Object.entries(ISO_AUDIO_LANGS)) {
+      if (codes.includes(code) || title.includes(name)) return name;
+    }
+    return '';
+  });
+}
+
+/**
+ * True when the file can play in the wanted language. Files whose audio streams
+ * carry no language tags at all cannot be checked and are accepted.
+ */
+async function audioMatchesLanguage(filePath, language) {
+  const wanted = String(language || '').toLowerCase();
+  if (!wanted) return { ok: true, langs: [] };
+  let langs;
+  try {
+    langs = await probeAudioLanguages(filePath);
+  } catch (err) {
+    console.warn(`ffprobe could not read ${path.basename(filePath)} (${err.message}); accepting it unchecked.`);
+    return { ok: true, langs: [] };
+  }
+  const known = langs.filter(Boolean);
+  if (!known.length) return { ok: true, langs };
+  return { ok: known.includes(wanted), langs };
 }
 
 function pad2(n) {
@@ -263,7 +355,10 @@ function buildSearchQuery({ title, mediaType, quality, season, episode, download
   if (mediaType === 'webseries') {
     const s = pad2(season);
     if (downloadAllEpisodes || episode == null) return `${base} S${s}`;
-    return `${base} S${s} E${pad2(episode)}`;
+    // Release names carry one "S01E03" token. Filter bots match the query words
+    // in order against the file name, so "S01 E03" (two words) never matched
+    // "S01E03" and every per-episode search came back empty.
+    return `${base} S${s}E${pad2(episode)}`;
   }
   if (quality && quality !== 'Best') {
     return `${base} ${quality === '4K' ? '4K' : quality}`;
@@ -346,34 +441,140 @@ function parseMovieName(name) {
   return { title, year };
 }
 
+/**
+ * Channels name files after themselves ("@TG_Movies4u_Premam_2015_…"), which the
+ * library then shows as the title and matches against the wrong poster. Lead with
+ * the requested "Title (Year)" and keep the original name for quality/language tags.
+ */
+function movieFileName(job, filename) {
+  const { title, year } = parseMovieName(job.title || job.movieName);
+  if (!title || !year) return filename;
+  const nice = title
+    .replace(/[<>:"/\\|?*]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+  if (!nice) return filename;
+  const prefix = `${nice} (${year})`;
+  if (filename.toLowerCase().startsWith(prefix.toLowerCase())) return filename;
+  return `${prefix} - ${filename}`;
+}
+
+/**
+ * Lower-case and reduce punctuation to spaces so "Pushpa: The Rise" matches the
+ * release name "Pushpa The Rise 2021 1080p" (the colon made every button score 0).
+ * Apostrophes are dropped rather than spaced: "I'm Game" ↔ "Im Game".
+ */
+function matchText(text) {
+  return String(text || '').toLowerCase()
+    .replace(/['’`]/g, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+}
+
+function escapeRe(text) {
+  return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Whole-phrase test on matchText() output: "jailer 2" must not hit "jailer 2023". */
+function hasPhrase(haystack, phrase) {
+  return new RegExp(`(?:^| )${escapeRe(phrase)}(?= |$)`).test(haystack);
+}
+
+/**
+ * The file names a year and none of them is the wanted one (±1 for festival vs
+ * release dates): "Jailer 2" (2026) must not take "Jailer 2023". Years that are
+ * part of the title itself ("1917") don't count.
+ */
+function yearConflicts(haystack, titleNorm, wantedYear) {
+  if (!wantedYear) return false;
+  const titleYears = new Set(titleNorm.match(/\b(?:19|20)\d{2}\b/g) || []);
+  const years = (haystack.match(/\b(?:19|20)\d{2}\b/g) || []).filter((y) => !titleYears.has(y));
+  if (!years.length) return false;
+  return !years.some((y) => Math.abs(Number(y) - wantedYear) <= 1);
+}
+
+function wantedTitleAndYear(movieName) {
+  const { title, year } = parseMovieName(scoreContext.matchTitle || movieName);
+  return { titleNorm: matchText(title), wantedYear: Number(scoreContext.year) || year || null };
+}
+
+/**
+ * True when the text is clearly a different film: wrong year, or the base title of
+ * a numbered sequel without its number ("Jailer 2023 …" for "Jailer 2").
+ */
+function contradictsWanted(text, movieName) {
+  const { titleNorm, wantedYear } = wantedTitleAndYear(movieName);
+  if (!titleNorm) return false;
+  const haystack = matchText(text);
+  if (yearConflicts(haystack, titleNorm, wantedYear)) return true;
+  const sequel = titleNorm.match(/^(.*\S) (\d{1,2})$/);
+  return Boolean(sequel && hasPhrase(haystack, sequel[1]) && !hasPhrase(haystack, titleNorm));
+}
+
 function titleMatchScore(searchable, movieName) {
-  const matchName = scoreContext.matchTitle || movieName;
-  const { title, year } = parseMovieName(matchName);
-  const titleLower = title.toLowerCase();
+  const { titleNorm: titleLower, wantedYear } = wantedTitleAndYear(movieName);
   if (!titleLower) return 0;
 
-  const haystack = String(searchable || '').toLowerCase();
-  const titlePattern = titleLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '[._\\s-]+');
+  const haystack = matchText(searchable);
   let score = 0;
 
   // Best: contiguous title ("uyir telugu" or "uyir.telugu")
-  if (new RegExp(titlePattern, 'i').test(haystack) || haystack.includes(titleLower)) {
+  if (hasPhrase(haystack, titleLower)) {
     score += 10;
   } else {
+    // A numbered sequel must appear as a phrase: loose tokens let
+    // "Jailer 2023 … AAC 2 0" pass for "Jailer 2".
+    if (/ \d{1,2}$/.test(titleLower)) return 0;
     // Cinema Hub buttons: "Uyir 2026 1080p Telugu HQ HDRip" — all words present, not adjacent
-    const tokens = titleLower.split(/\s+/).filter((t) => t.length >= 2);
+    const tokens = titleLower.split(' ').filter((t) => t.length >= 2 || /^\d+$/.test(t));
     if (!tokens.length) return 0;
-    const allPresent = tokens.every((token) => {
-      const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      // Word-ish boundary so "ir" doesn't match inside "Uyir"
-      return new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i').test(haystack);
-    });
-    if (!allPresent) return 0;
+    if (!tokens.every((token) => hasPhrase(haystack, token))) return 0;
     score += 8;
   }
 
-  if (year && haystack.includes(String(year))) score += 5;
+  if (titleRunsOn(haystack, titleLower)) return 0;
+  if (yearConflicts(haystack, titleLower, wantedYear)) return 0;
+  if (wantedYear && haystack.includes(String(wantedYear))) score += 5;
   return score;
+}
+
+// Words a release name puts straight after the title. Anything else there means the
+// file is a longer title: "Lenin" must not match "Lenin Pandiyan 2026 1080p Telugu".
+const RELEASE_WORDS = new Set([
+  ...AUDIO_LANGUAGES, 'tel', 'tam', 'hin', 'mal', 'kan', 'eng',
+  'hq', 'hd', 'fhd', 'uhd', 'true', 'org', 'original', 'dual', 'multi', 'audio', 'dubbed', 'dub',
+  'web', 'dl', 'webdl', 'webrip', 'rip', 'hdrip', 'bluray', 'blu', 'ray', 'bdrip', 'brrip', 'remux',
+  'hdtv', 'dvdrip', 'dvd', 'predvd', 'cam', 'hdcam', 'hdts', 'ts', 'tc', 'avc', 'hevc', 'aac', 'dd',
+  'ddp', 'eac', 'atmos', 'dts', 'hdr', 'sdr', 'dv', 'esub', 'esubs', 'sub', 'subs', 'msub', 'msubs',
+  'uncut', 'extended', 'proper', 'repack', 'imax', 'zee', 'amzn', 'nf', 'dsnp', 'hs', 'jhs', 'aha',
+  'sonyliv', 'sun', 'nxt', 'hotstar', 'netflix', 'prime', 'jio', 'jc', 'ott', 'movie', 'film', 'full',
+  'aka', 'www', 'mkv', 'mp', 'avi', 'season', 'episode', 'complete', 'combined',
+]);
+
+/** True when every place the title appears is followed by another title word. */
+function titleRunsOn(haystack, titleLower) {
+  // Movie titles keep the language ("lenin telugu") and words people add ("96 tamil
+  // movie"); check the bare name.
+  const core = titleLower.replace(AUDIO_LANGUAGE_RE, ' ')
+    .replace(/\b(movie|film|anime|series|webseries|show)\b/g, ' ')
+    .replace(/\s+/g, ' ').trim() || titleLower;
+  // "F1 The Movie" is how channels name the film "F1".
+  haystack = haystack.replace(/[._\s-]+the[._\s-]+movie\b/g, ' movie');
+  const pattern = core.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '[._\\s-]+');
+  const re = new RegExp(`(?:^|[^a-z0-9])${pattern}(?=$|[^a-z0-9])`, 'gi');
+  let seen = false;
+  for (const m of haystack.matchAll(re)) {
+    seen = true;
+    const next = haystack.slice(m.index + m[0].length).match(/^[^a-z0-9]*([a-z0-9]+)/i)?.[1] || '';
+    const word = next.toLowerCase();
+    // "Pushpa The Rise Part 1" is the same film as "Pushpa: The Rise".
+    if (word === 'part' && /^[^a-z0-9]*part[^a-z0-9]*(1|i|one)(?![a-z0-9])/i.test(haystack.slice(m.index + m[0].length))) return false;
+    // "Lenin 2" is a sequel; years and resolutions are longer numbers.
+    const extra = /^[a-z]{2,}$/.test(word) ? !RELEASE_WORDS.has(word) : /^\d{1,2}$/.test(word);
+    if (!extra) return false;
+  }
+  return seen;
 }
 
 // \b keeps "DS4K" (a 1080p web downscale) from scoring as a real 4K file.
@@ -467,6 +668,7 @@ function scoreTextAgainstMovie(text, movieName) {
     + sourceBonus(searchable)
     + preferredQualityBonus(searchable)
     + episodeMatchBonus(searchable)
+    + languageBonus(searchable)
     - junkPenalty(searchable);
 }
 
@@ -525,10 +727,35 @@ function scoreButton(button, movieName) {
         + sourceBonus(text)
         + preferredQualityBonus(text)
         + episodeMatchBonus(text)
+        + languageBonus(text)
         - junkPenalty(text);
     }
   }
   return score;
+}
+
+/**
+ * A downloadable result that is exactly what the job asked for, so the search can
+ * stop instead of waiting on every other channel: the full title as a phrase, the
+ * wanted episode (series), no wrong year/sequel/language, no junk, and the wanted
+ * quality — for "Best" that is a 1080p BluRay, the top of the ranking anyway.
+ */
+function isExactMatch(result, movieName) {
+  if (!result || !(result.kind === 'button' || result.kind === 'media' || result.hasMedia)) return false;
+  const text = `${result.buttonText || ''} ${result.text || ''} ${result.fileName || ''}`;
+  if (titleMatchScore(text, movieName) < 10) return false;
+  if (contradictsWanted(text, movieName) || junkPenalty(text) > 0) return false;
+  const lower = text.toLowerCase();
+  if (scoreContext.mediaType === 'webseries') {
+    if (scoreContext.season == null || scoreContext.episode == null) return false; // season discover wants every bot
+    if (parseEpisodeNumber(text, scoreContext.season, { strict: true }) !== Number(scoreContext.episode)) return false;
+    if (languageBonus(text) < 0) return false;
+  } else if (scoreContext.language && languageBonus(text) <= 0) {
+    return false;
+  }
+  const quality = scoreContext.quality || 'Best';
+  if (quality === 'Best') return /\b1080p\b/.test(lower) && !RES_4K.test(lower) && sourceBonus(text) >= 8;
+  return preferredQualityBonus(text) > 0;
 }
 
 function looksLikeFileButton(text) {
@@ -556,17 +783,17 @@ function sleep(ms) {
 }
 
 function replyLooksLikeOurSearch(message, movieName) {
-  const text = String(message.text || message.message || '').toLowerCase();
-  const query = String(movieName || '').toLowerCase().trim();
+  const text = matchText(message.text || message.message || '');
+  const query = matchText(movieName);
   if (!query) return false;
-  if (text.includes(`search query:`) && text.includes(query)) return true;
+  if (text.includes(`search query`) && text.includes(query)) return true;
   if (text.includes(`your query`) && text.includes(query)) return true;
   if (text.includes(`found for your query`) && text.includes(query)) return true;
   // Button-only replies: any file button matching the title
   return flattenButtons(message).some((btn) => scoreButton(btn, movieName) > 0);
 }
 
-async function searchFilterBotGroup(tgClient, channel, entity, movieName) {
+async function searchFilterBotGroup(tgClient, channel, entity, movieName, messageSink = null) {
   const results = [];
   console.log(`Filter-bot search: sending "${movieName}" to ${entity.title || channel}`);
   const sent = await tgClient.sendMessage(entity, { message: movieName });
@@ -582,6 +809,7 @@ async function searchFilterBotGroup(tgClient, channel, entity, movieName) {
       if (!msg || seen.has(msg.id) || msg.out) continue;
       if (!replyLooksLikeOurSearch(msg, movieName)) continue;
       seen.add(msg.id);
+      if (messageSink) messageSink.set(msg.id, msg);
 
       // Direct media in the reply itself
       const mediaScore = scoreMessage(msg, movieName);
@@ -591,6 +819,7 @@ async function searchFilterBotGroup(tgClient, channel, entity, movieName) {
           channel,
           channelTitle: entity.title || channel,
           messageId: msg.id,
+          query: movieName,
           text: String(msg.text || msg.message || '').slice(0, 500),
           fileName: getDocumentFileName(msg) || undefined,
           score: mediaScore, // scoreMessage already adds +4 for a direct file
@@ -612,11 +841,12 @@ async function searchFilterBotGroup(tgClient, channel, entity, movieName) {
         let score = scoreButton(btn, movieName);
         // Reply already matched our query — keep size/quality file buttons even if
         // title tokens are awkward (rare encodings / missing language tag).
-        if (score <= 0 && looksLikeFileButton(btn.text)) {
+        if (score <= 0 && looksLikeFileButton(btn.text) && !contradictsWanted(btn.text, movieName)) {
           score = 6
             + qualityBonus(btn.text)
             + preferredQualityBonus(btn.text)
             + episodeMatchBonus(btn.text)
+            + languageBonus(btn.text)
             - junkPenalty(btn.text);
         }
         if (score <= 0) continue;
@@ -625,6 +855,7 @@ async function searchFilterBotGroup(tgClient, channel, entity, movieName) {
           channel,
           channelTitle: entity.title || channel,
           messageId: msg.id,
+          query: movieName,
           buttonIndex: btn.index,
           buttonText: btn.text,
           text: btn.text.slice(0, 500),
@@ -637,12 +868,83 @@ async function searchFilterBotGroup(tgClient, channel, entity, movieName) {
       if (added) buttonMessageIds.add(msg.id);
     }
 
+    // The wanted file is already listed — don't sit out the rest of the wait.
+    if (results.some((r) => isExactMatch(r, movieName))) break;
     // Wait for multiple bots to reply (Cinema Hub has several filter bots).
     if (buttonMessageIds.size >= 2) break;
   }
 
   console.log(`Filter-bot search in ${channel} found ${results.length} candidate(s) from ${buttonMessageIds.size} bot reply(ies).`);
   return results;
+}
+
+function sameFileButton(a, b) {
+  const norm = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9.]+/g, ' ').trim();
+  return norm(a) !== '' && norm(a) === norm(b);
+}
+
+/**
+ * Filter-bot groups (Cinemas Terminal etc.) auto-delete their replies within about
+ * a minute, so a candidate found while the other channels were still being searched
+ * is often gone by the time we click it. Re-send the same query to that group and
+ * return the equivalent button on the fresh reply, plus the live message object.
+ */
+function makeFilterBotRefresher(tgClient, onStatus) {
+  const fresh = new Map(); // channel:query -> { at, results, messages }
+  const FRESH_MS = 40_000;
+  let refreshes = 0;
+  const MAX_REFRESHES = 8;
+
+  return async function refreshCandidate(candidate) {
+    if (!candidate || !candidate.query || refreshes >= MAX_REFRESHES) return null;
+    const entity = await resolveChannelEntity(tgClient, candidate.channel);
+    if (!entity.megagroup) return null;
+    const key = `${candidate.channel}:${candidate.query}`;
+    let batch = fresh.get(key);
+    if (!batch || Date.now() - batch.at > FRESH_MS) {
+      refreshes += 1;
+      if (onStatus) await onStatus(`Result expired — asking ${entity.title || candidate.channel} again…`);
+      const messages = new Map();
+      let results = [];
+      try {
+        results = await searchFilterBotGroup(tgClient, candidate.channel, entity, candidate.query, messages);
+      } catch (err) {
+        console.warn(`Refresh search in ${candidate.channel} threw: ${err.message}`);
+        throw err;
+      }
+      if (!results.length) {
+        // The bot may have swallowed a back-to-back query; one more try after a pause.
+        console.warn(`Refresh search in ${candidate.channel} for "${candidate.query}" found nothing — retrying once in 12s.`);
+        await sleep(12_000);
+        results = await searchFilterBotGroup(tgClient, candidate.channel, entity, candidate.query, messages);
+      }
+      batch = { at: Date.now(), results, messages };
+      fresh.set(key, batch);
+      console.log(`Refresh search in ${candidate.channel}: ${results.length} fresh candidate(s), ${messages.size} reply message(s).`);
+    }
+    const label = candidate.buttonText || candidate.text || candidate.fileName;
+    let match = batch.results.find((r) => r.kind === candidate.kind
+      && sameFileButton(r.buttonText || r.text || r.fileName, label));
+    if (!match && candidate.kind === 'button') {
+      // Same bot usually lists the same files in the same order.
+      match = batch.results.find((r) => r.kind === 'button' && r.buttonIndex === candidate.buttonIndex
+        && Math.abs((r.score || 0) - (candidate.score || 0)) <= 2);
+    }
+    if (!match) {
+      console.warn(`Refresh in ${candidate.channel}: no fresh button matches "${String(label || '').slice(0, 60)}" (${batch.results.length} candidates: ${batch.results.slice(0, 4).map((r) => String(r.buttonText || r.text || '').slice(0, 40)).join(' | ')})`);
+      return null;
+    }
+    const message = batch.messages.get(match.messageId) || null;
+    if (!message) {
+      console.warn(`Refresh in ${candidate.channel}: matched ${match.messageId} but its message object was not captured.`);
+      return null;
+    }
+    console.log(`Refreshed expired result in ${candidate.channel}: ${candidate.messageId} → ${match.messageId}`);
+    return {
+      candidate: { ...candidate, messageId: match.messageId, buttonIndex: match.buttonIndex, date: match.date },
+      message,
+    };
+  };
 }
 
 async function searchPassiveChannel(tgClient, channel, entity, movieName) {
@@ -684,6 +986,8 @@ async function searchPassiveChannel(tgClient, channel, entity, movieName) {
   }
 
   for (const msg of messages) {
+    // The search text we just posted matches the title but is never a file.
+    if (!msg || msg.out) continue;
     const score = scoreMessage(msg, movieName);
     if (score <= 0) continue;
 
@@ -736,6 +1040,8 @@ async function searchMovie(movieName, opts = null) {
       season: opts.season != null ? opts.season : null,
       episode: opts.episode != null ? opts.episode : null,
       matchTitle: opts.matchTitle || opts.title || movieName,
+      language: opts.language || '',
+      year: opts.year || null,
     });
   } else {
     setScoreContext({ matchTitle: movieName });
@@ -756,28 +1062,35 @@ async function searchMovie(movieName, opts = null) {
       console.log(`Resolved channel "${channel}" → entity type: ${entity.className || 'unknown'}, title: ${entity.title || '(no title)'}, id: ${entity.id}, megagroup=${Boolean(entity.megagroup)}`);
 
       // Auto-filter groups (Cinema Hub etc.): send the query and read file buttons.
-      let liveCount = 0;
       if (entity.megagroup) {
         try {
           const live = await searchFilterBotGroup(tgClient, channel, entity, movieName);
-          liveCount = live.length;
           results.push(...live);
         } catch (liveErr) {
           console.warn(`Filter-bot search failed in ${channel}: ${liveErr.message}`);
         }
       }
 
-      // Always scan history for direct media too. Filter bots may only expose
-      // low-quality buttons, while the channel history may contain higher
-      // quality uploads. The quality-adjusted ranking will pick the best one.
-      try {
-        const passive = await searchPassiveChannel(tgClient, channel, entity, movieName);
-        results.push(...passive);
-      } catch (passiveErr) {
-        console.warn(`Passive search failed in ${channel}: ${passiveErr.message}`);
+      // Scan history for direct media too (filter bots may only expose low-quality
+      // buttons) — unless the bots already listed the exact file.
+      if (!results.some((r) => isExactMatch(r, movieName))) {
+        try {
+          const passive = await searchPassiveChannel(tgClient, channel, entity, movieName);
+          results.push(...passive);
+        } catch (passiveErr) {
+          console.warn(`Passive search failed in ${channel}: ${passiveErr.message}`);
+        }
       }
     } catch (err) {
       console.warn(`Search failed in channel ${channel}: ${err.message}`);
+    }
+    // Exact file found: stop asking the remaining channels and download it now.
+    // Filter-bot replies also auto-delete within about a minute, so waiting costs more than time.
+    const exact = results.find((r) => isExactMatch(r, movieName));
+    if (exact) {
+      const left = channels.length - channels.indexOf(channel) - 1;
+      console.log(`Exact match in ${exact.channelTitle || channel}: "${String(exact.buttonText || exact.text || exact.fileName || '').slice(0, 80)}" — skipping ${left} remaining channel(s).`);
+      break;
     }
   }
 
@@ -1736,6 +2049,8 @@ async function forwardToSavedMessages(tgClient, message, onStatus) {
   return saved;
 }
 
+const CHUNK_TIMEOUT_MS = 60 * 1000;
+
 /**
  * Parallel chunk download (Telegram Desktop-style).
  * Current GramJS downloadMedia is sequential and leaves a lot of bandwidth unused.
@@ -1802,14 +2117,16 @@ async function downloadDocumentParallel(tgClient, document, destPath, {
       }
       try {
         sender = await tgClient.getSender(sender.dcId || dcId);
-        const result = await tgClient.invokeWithSender(
+        // A dropped connection leaves invoke() waiting forever: the job sat at
+        // "Downloading… 100%" with one chunk outstanding. Time out and retry instead.
+        const result = await withTimeout(tgClient.invokeWithSender(
           new Api.upload.GetFile({
             location,
             offset: bigInt(offset),
             limit: partSize,
           }),
           sender,
-        );
+        ), CHUNK_TIMEOUT_MS, 'Chunk download');
         if (result?.className === 'upload.FileCdnRedirect' || result?.constructor?.name === 'FileCdnRedirect') {
           throw new Error('CDN redirect is not supported for this Telegram file.');
         }
@@ -1822,8 +2139,10 @@ async function downloadDocumentParallel(tgClient, document, destPath, {
           continue;
         }
         const msg = String(err?.errorMessage || err?.message || '');
-        if (/TIMEOUT/i.test(msg)) {
+        if (/TIMEOUT|timed out|not connected/i.test(msg)) {
           await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+          // connect() pings the client and rebuilds it if the connection died.
+          try { tgClient = await connect(); } catch { /* next attempt retries */ }
           continue;
         }
         const flood = msg.match(/FLOOD_WAIT_(\d+)/i);
@@ -1915,6 +2234,8 @@ async function downloadMediaToFolder(message, jobId, downloadFolder) {
       if (!hasEpisodeTag && job.episode != null) {
         filename = `${showName} S${pad2(job.season)}E${pad2(job.episode)} - ${filename}`;
       }
+    } else if (job.mediaType !== 'webseries') {
+      filename = movieFileName(job, filename);
     }
     await fsp.mkdir(targetDir, { recursive: true });
     destPath = path.join(targetDir, filename);
@@ -1925,6 +2246,8 @@ async function downloadMediaToFolder(message, jobId, downloadFolder) {
     await updateJob(jobId, { status: 'Downloading at full speed…', progress: 0 });
 
     const document = savedMessage.media?.document;
+    // A full drive used to leave a 0-byte file that the library then listed as a movie.
+    await assertDownloadDiskSpace(targetDir, Number(document?.size) || 0);
     const shouldCancel = () => {
       const current = jobs.find((j) => j.id === jobId);
       return Boolean(current && current.state === JOB_STATES.CANCELLED);
@@ -1975,6 +2298,22 @@ async function downloadMediaToFolder(message, jobId, downloadFolder) {
       return null;
     }
 
+    // Release names lie: an untagged "original" turned out to be a Kannada dub. When
+    // the job asked for a language, check the audio streams and reject the file so
+    // the caller moves on to the next candidate instead of shipping the wrong dub.
+    if (job && job.language) {
+      await updateJob(jobId, { status: `Checking audio language (${job.language})…` });
+      const check = await audioMatchesLanguage(destPath, job.language);
+      if (!check.ok) {
+        const found = check.langs.filter(Boolean).join(', ') || 'unknown';
+        try { await fsp.unlink(destPath); } catch { /* ignore */ }
+        activeDownloadPaths.delete(destPath);
+        const err = new Error(`Audio is ${found}, not ${job.language} — skipped`);
+        err.code = 'WRONG_LANGUAGE';
+        throw err;
+      }
+    }
+
     await updateJob(jobId, {
       state: JOB_STATES.COMPLETED,
       progress: 100,
@@ -1982,6 +2321,7 @@ async function downloadMediaToFolder(message, jobId, downloadFolder) {
       filePath: destPath,
       fileName: filename,
       completedAt: new Date().toISOString(),
+      error: undefined, // a retried download must not keep the failed attempt's error
     });
 
     activeDownloadPaths.delete(destPath);
@@ -1998,6 +2338,11 @@ async function downloadMediaToFolder(message, jobId, downloadFolder) {
       try { await fsp.unlink(destPath); } catch { /* ignore */ }
     }
     const current = jobs.find((j) => j.id === jobId);
+    if (err?.code === 'WRONG_LANGUAGE') {
+      console.warn(`${err.message} (${path.basename(destPath || '')})`);
+      await updateJob(jobId, { state: JOB_STATES.SEARCHING, status: `${err.message}. Trying the next file…`, progress: 0 });
+      throw err;
+    }
     if ((current && current.state === JOB_STATES.CANCELLED) || err?.code === 'DOWNLOAD_CANCELLED') {
       await updateJob(jobId, {
         state: JOB_STATES.CANCELLED,
@@ -2013,6 +2358,20 @@ async function downloadMediaToFolder(message, jobId, downloadFolder) {
       error: err.message,
     });
     throw err;
+  }
+}
+
+// Headroom kept after a download so the server can still write its own state files.
+const DOWNLOAD_MIN_FREE = 2 * 1024 ** 3;
+async function assertDownloadDiskSpace(dir, fileBytes) {
+  let free;
+  try {
+    const st = await fsp.statfs(dir);
+    free = st.bavail * st.bsize;
+  } catch { return; }
+  if (free < fileBytes + DOWNLOAD_MIN_FREE) {
+    const gb = (n) => (n / 1024 ** 3).toFixed(1);
+    throw new Error(`Not enough disk space: ${gb(free)} GB free, this file needs ${gb(fileBytes)} GB plus ${gb(DOWNLOAD_MIN_FREE)} GB headroom.`);
   }
 }
 
@@ -2122,12 +2481,58 @@ function applyJobScoreContext(job) {
     quality: job.quality || 'Best',
     season: job.season != null ? job.season : null,
     episode: job.episode != null ? job.episode : null,
-    matchTitle: job.title || job.matchTitle || job.movieName,
+    // "Title (2026)" lets scoreMessage award its year bonus, so a picked film beats
+    // a same-named remake without putting the year into the bot query itself.
+    matchTitle: job.year && job.title ? `${job.title} (${job.year})` : (job.title || job.matchTitle || job.movieName),
+    language: job.language || '',
+    year: job.mediaType === 'webseries' ? null : (job.year || null),
   });
 }
 
 function jobSearchQuery(job) {
+  if (job.mediaType === 'webseries' && job.title && job.season != null && job.episode != null) {
+    return buildSearchQuery({
+      title: job.title,
+      mediaType: 'webseries',
+      quality: job.quality,
+      season: job.season,
+      episode: job.episode,
+      downloadAllEpisodes: false,
+    });
+  }
   return String(job.searchQuery || job.movieName || '').trim();
+}
+
+/** Results that can actually produce a file (a bot file button or direct media). */
+function hasDownloadableResult(results) {
+  return (results || []).some((r) => r.kind === 'button' || r.kind === 'media' || r.hasMedia);
+}
+
+/**
+ * A per-episode search that found no file falls back to the season query, which
+ * the discover step already proved returns the whole season as "[S01E03] …"
+ * buttons. Keep only the buttons for the wanted episode.
+ */
+async function searchEpisodeViaSeason(job, searchOpts, timeoutMs) {
+  const seasonQuery = buildSearchQuery({
+    title: job.title,
+    mediaType: 'webseries',
+    quality: job.quality,
+    season: job.season,
+    episode: null,
+    downloadAllEpisodes: true,
+  });
+  await updateJob(job.id, { status: `No direct hit — searching season "${seasonQuery}" for E${pad2(job.episode)}…` });
+  const found = await withTimeout(searchMovie(seasonQuery, searchOpts), timeoutMs, 'Telegram search')
+    .catch((err) => { console.warn(`Season fallback search failed for "${seasonQuery}": ${err.message}`); return []; });
+  const wanted = Number(job.episode);
+  return found.filter((r) => {
+    if (!(r.kind === 'button' || r.kind === 'media' || r.hasMedia)) return false;
+    const text = `${r.buttonText || ''}
+${r.text || ''}
+${r.fileName || ''}`;
+    return parseEpisodeNumber(text, job.season, { strict: true }) === wanted;
+  });
 }
 
 function jobDownloadFolder(job, config) {
@@ -2222,6 +2627,7 @@ async function enqueueEpisodeJobsFromDiscover(parentJob, plan) {
       season: parentJob.season,
       episode,
       downloadAllEpisodes: false,
+      language: parentJob.language || '',
       searchQuery,
       downloadFolder: parentJob.downloadFolder,
       jobKind: 'download',
@@ -2260,6 +2666,7 @@ async function executeDiscoverJob(job) {
     episode: null,
     title: job.title,
     matchTitle: job.title,
+    language: job.language || '',
   }), 3 * 60 * 1000, 'Telegram search').catch(async (err) => {
     if (/timed out/.test(err.message)) await dropClient();
     throw err;
@@ -2342,6 +2749,8 @@ async function executeJob(job) {
       episode: job.episode != null ? job.episode : null,
       title: job.title,
       matchTitle: job.title || query,
+      language: job.language || '',
+      year: job.mediaType === 'webseries' ? null : (job.year || null),
     };
     // A connection that dies mid-search leaves Telegram calls pending forever, so
     // cap the search and retry once on a fresh connection before giving up.
@@ -2359,6 +2768,16 @@ async function executeJob(job) {
       if (found.some((r) => /1080p/i.test(`${r.text || ''} ${r.buttonText || ''} ${r.fileName || ''}`))) results = found;
       else await updateJob(job.id, { status: `No 1080p copy — searching for "${query}"…` });
     }
+    // "… S01E03 telugu" only returns files that say so in their name; the plain
+    // query (below) is the fallback when no source tags the language.
+    if (!results && job.mediaType === 'webseries' && job.language) {
+      const langQuery = `${query} ${job.language}`;
+      await updateJob(job.id, { status: `Searching for "${langQuery}"…` });
+      const found = await withTimeout(searchMovie(langQuery, searchOpts), SEARCH_TIMEOUT_MS, 'Telegram search')
+        .catch((err) => { console.warn(`Language search failed for "${langQuery}": ${err.message}`); return []; });
+      if (hasDownloadableResult(found)) results = found;
+      else await updateJob(job.id, { status: `No file tagged ${job.language} — searching for "${query}"…` });
+    }
     if (!results) {
       try {
         results = await withTimeout(searchMovie(query, searchOpts), SEARCH_TIMEOUT_MS, 'Telegram search');
@@ -2372,7 +2791,12 @@ async function executeJob(job) {
         results = await withTimeout(searchMovie(query, searchOpts), SEARCH_TIMEOUT_MS, 'Telegram search');
       }
     }
-    if (!results.length) {
+    const isEpisodeJob = job.mediaType === 'webseries' && job.season != null && job.episode != null;
+    if (isEpisodeJob && !hasDownloadableResult(results)) {
+      const viaSeason = await searchEpisodeViaSeason(job, searchOpts, SEARCH_TIMEOUT_MS);
+      if (viaSeason.length) results = viaSeason;
+    }
+    if (!results.length || (isEpisodeJob && !hasDownloadableResult(results))) {
       await updateJob(job.id, {
         state: JOB_STATES.FAILED,
         status: `No results found for "${query}" in configured channels.`,
@@ -2434,6 +2858,8 @@ async function executeJob(job) {
     const messageCache = new Map();
     const skipMessageIds = new Set(); // reply messages whose bot is force-sub locked
     let pendingCandidate = null;
+    const refreshCandidate = makeFilterBotRefresher(tgClient, (status) => updateJob(job.id, { status }));
+    const isDeletedMessageError = (err) => /MESSAGE_ID_INVALID|message not found|Button index \d+ not found/i.test(err?.message || '');
 
     async function loadMessage(channel, messageId) {
       const key = `${channel}:${messageId}`;
@@ -2477,14 +2903,14 @@ async function executeJob(job) {
       });
       return;
     }
-    for (const candidate of attempts) {
+    for (let candidate of attempts) {
       // Stop if the job was cancelled while searching / opening links.
       const currentJob = jobs.find((j) => j.id === job.id);
       if (currentJob && currentJob.state === JOB_STATES.CANCELLED) {
         return;
       }
 
-      const msgKey = `${candidate.channel}:${candidate.messageId}`;
+      let msgKey = `${candidate.channel}:${candidate.messageId}`;
       if (skipMessageIds.has(msgKey)) continue;
 
       await updateJob(job.id, {
@@ -2494,10 +2920,24 @@ async function executeJob(job) {
           : `Trying result from ${candidate.channelTitle || candidate.channel}…`,
       });
 
-      const message = await loadMessage(candidate.channel, candidate.messageId);
+      let message = await loadMessage(candidate.channel, candidate.messageId);
+      let refreshed = false;
       if (!message) {
-        errors.push('Message not found');
-        continue;
+        // Filter-bot reply auto-deleted while we were still searching other channels.
+        const again = await refreshCandidate(candidate).catch((err) => {
+          console.warn(`Refresh of expired result failed: ${err.message}`);
+          return null;
+        });
+        if (!again) {
+          errors.push(candidate.query ? 'Result expired before download' : 'Message not found');
+          continue;
+        }
+        candidate = again.candidate;
+        message = again.message;
+        refreshed = true;
+        msgKey = `${candidate.channel}:${candidate.messageId}`;
+        messageCache.set(msgKey, message);
+        await updateJob(job.id, { selectedResult: candidate });
       }
 
       if (messageHasDownloadableMedia(message)) {
@@ -2505,19 +2945,44 @@ async function executeJob(job) {
           state: JOB_STATES.DOWNLOADING,
           status: 'Direct media found. Downloading…',
         });
-        await downloadMediaToFolder(message, job.id, downloadFolder);
-        return;
+        try {
+          await downloadMediaToFolder(message, job.id, downloadFolder);
+          return;
+        } catch (err) {
+          if (err?.code !== 'WRONG_LANGUAGE') throw err;
+          errors.push(err.message);
+          continue;
+        }
       }
 
       if (candidate.kind === 'button' && candidate.buttonIndex != null) {
         try {
           await updateJob(job.id, { state: JOB_STATES.OPENING_LINK });
-          const got = await obtainMediaFromButton(
-            tgClient,
-            message,
-            candidate.buttonIndex,
-            (status) => updateJob(job.id, { status })
-          );
+          let got;
+          try {
+            got = await obtainMediaFromButton(
+              tgClient,
+              message,
+              candidate.buttonIndex,
+              (status) => updateJob(job.id, { status })
+            );
+          } catch (clickErr) {
+            // Reply vanished between loading it and clicking: re-ask the bot once.
+            if (refreshed || !isDeletedMessageError(clickErr)) throw clickErr;
+            const again = await refreshCandidate(candidate);
+            if (!again) throw clickErr;
+            candidate = again.candidate;
+            message = again.message;
+            refreshed = true;
+            msgKey = `${candidate.channel}:${candidate.messageId}`;
+            await updateJob(job.id, { selectedResult: candidate });
+            got = await obtainMediaFromButton(
+              tgClient,
+              message,
+              candidate.buttonIndex,
+              (status) => updateJob(job.id, { status })
+            );
+          }
           if (got.ok && got.message) {
             await downloadMediaToFolder(got.message, job.id, downloadFolder);
             return;
@@ -2823,12 +3288,20 @@ async function createJob(input) {
     ? { title: String(input || '').trim(), mediaType: 'movie', quality: 'Best' }
     : { ...(input || {}) };
 
-  const title = String(opts.title || opts.movieName || '').trim();
+  let title = String(opts.title || opts.movieName || '').trim();
   if (!title) {
     throw new Error('Title is required.');
   }
 
   const mediaType = opts.mediaType === 'webseries' ? 'webseries' : 'movie';
+  // Movies keep the language in the query ("Jailer telugu" matches the file name);
+  // series files are tagged per episode and often untagged, so prefer by score.
+  let language = String(opts.language || '').trim();
+  if (mediaType === 'webseries') {
+    const split = extractLanguageFromTitle(title);
+    title = split.title;
+    if (!language) language = split.language;
+  }
   const quality = mediaType === 'movie'
     ? (['Best', '720p', '1080p', '4K'].includes(opts.quality) ? opts.quality : 'Best')
     : 'Best';
@@ -2854,7 +3327,7 @@ async function createJob(input) {
     }
   }
 
-  const searchQuery = opts.searchQuery || buildSearchQuery({
+  let searchQuery = opts.searchQuery || buildSearchQuery({
     title,
     mediaType,
     quality,
@@ -2862,6 +3335,11 @@ async function createJob(input) {
     episode,
     downloadAllEpisodes,
   });
+  // A language picked in the UI goes into the movie query the way people type it
+  // ("Sigma Telugu"), while job.title stays clean for the library file name.
+  if (mediaType === 'movie' && language && !new RegExp(`\\b${language}\\b`, 'i').test(searchQuery)) {
+    searchQuery = `${searchQuery} ${language}`;
+  }
 
   const config = getTelegramConfig();
   const root = config.downloadFolder || 'D:\\Movies';
@@ -2885,6 +3363,9 @@ async function createJob(input) {
     season,
     episode,
     downloadAllEpisodes,
+    language: language || undefined,
+    year: Number.isInteger(opts.year) ? opts.year : undefined,
+    tmdbId: Number.isInteger(opts.tmdbId) ? opts.tmdbId : undefined,
     searchQuery,
     downloadFolder,
     jobKind,
@@ -3136,8 +3617,14 @@ async function init() {
 }
 
 module.exports = {
+  movieFileName,
   init,
   connect,
+  buildSearchQuery,
+  parseEpisodeNumber,
+  extractLanguageFromTitle,
+  _scoreForTest: (text, ctx) => { setScoreContext(ctx); return scoreTextAgainstMovie(text, ctx.matchTitle); },
+  _exactForTest: (result, ctx) => { setScoreContext(ctx); return isExactMatch(result, ctx.matchTitle); },
   disconnect,
   createJob,
   getJobs,

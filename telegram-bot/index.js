@@ -89,6 +89,13 @@ async function handleCreateJob(body) {
     // Set by the server route from the authenticated identity, never by the client.
     addedBy: String(body.addedBy || '').trim(),
   };
+  // Picked from the poster list: the year disambiguates remakes when scoring files.
+  const year = Number(body.year);
+  if (Number.isInteger(year) && year >= 1900 && year <= 2100) opts.year = year;
+  const tmdbId = Number(body.tmdbId);
+  if (Number.isInteger(tmdbId) && tmdbId > 0) opts.tmdbId = tmdbId;
+  const language = String(body.language || '').trim().replace(/[^A-Za-z]/g, '').slice(0, 20);
+  if (language) opts.language = language.charAt(0).toUpperCase() + language.slice(1).toLowerCase();
 
   if (mediaType === 'movie') {
     const quality = String(body.quality || 'Best').trim();
