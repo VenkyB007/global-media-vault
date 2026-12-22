@@ -1,0 +1,711 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0b0f">
+<meta name="referrer" content="origin">
+<title>Explore · Cinewave</title>
+<link rel="icon" href="/favicon.ico">
+<style>
+  /* Standalone page: shares no CSS or JS with the Cinewave library app. */
+  *, *::before, *::after { box-sizing: border-box; }
+  html { background: #0b0b0f; color: #f2f2f5; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-text-size-adjust: 100%; }
+  body { margin: 0; min-height: 100vh; padding-bottom: env(safe-area-inset-bottom); }
+  a { color: inherit; text-decoration: none; }
+  button, input, select { font: inherit; color: inherit; }
+  [hidden] { display: none !important; }
+
+  .bar { position: sticky; top: 0; z-index: 10; display: flex; flex-wrap: wrap; align-items: center; padding: 6px 16px; padding-top: calc(6px + env(safe-area-inset-top)); background: rgba(11, 11, 15, 0.92); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); border-bottom: 1px solid #1f1f28; }
+  .bar > * { margin-top: 4px; margin-bottom: 4px; }
+  .back { display: inline-flex; align-items: center; margin-right: 10px; padding: 8px 12px; border-radius: 999px; background: #1a1a22; font-weight: 600; white-space: nowrap; }
+  .back:hover { background: #24242e; }
+  .back svg { margin-right: 6px; }
+  /* Margins, not flex gap: TV WebViews are often Chrome 66, which has no gap for flexbox. */
+  .tabs { display: flex; margin-right: 10px; }
+  .tab { margin-right: 4px; border: 0; background: transparent; padding: 8px 14px; border-radius: 999px; font-weight: 600; color: #9d9dab; cursor: pointer; }
+  .tab:hover { color: #f2f2f5; }
+  .tab.is-on { background: #f2f2f5; color: #0b0b0f; }
+  .search { flex: 1 1 200px; min-width: 0; max-width: 420px; margin-left: auto; }
+  /* Phones: tabs fill the first line, search takes its own full line below. */
+  @media (max-width: 640px) {
+    .search { flex-basis: 100%; max-width: none; margin-left: 0; }
+    .tabs { margin-right: 0; }
+    .row .card { flex-basis: 31vw; margin-right: 10px; }
+    main { padding-bottom: calc(96px + env(safe-area-inset-bottom)); }
+    .sources.langs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+    .sources.langs > * { flex: 0 0 auto; white-space: nowrap; }
+  }
+  .search input { width: 100%; padding: 9px 14px; border-radius: 999px; border: 1px solid #2a2a35; background: #14141b; outline: none; }
+  .search input:focus { border-color: #6b6bff; }
+
+  main { max-width: 1400px; margin: 0 auto; padding: 8px 16px 48px; }
+  h2 { font-size: 1.05rem; margin: 22px 0 10px; }
+  .row { display: flex; overflow-x: auto; padding-bottom: 8px; scroll-snap-type: x proximity; scrollbar-width: thin; scrollbar-color: #2a2a35 transparent; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); grid-gap: 14px 12px; gap: 14px 12px; }
+  .card { flex: 0 0 150px; min-width: 0; margin-right: 12px; scroll-snap-align: start; cursor: pointer; }
+  .grid .card { flex: none; margin-right: 0; }
+  .poster { position: relative; width: 100%; padding-top: 150%; border-radius: 12px; overflow: hidden; background: #1a1a22; }
+  .poster img { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; transition: transform 180ms ease; }
+  .card:hover .poster img, .card:focus .poster img { transform: scale(1.04); }
+  .card:focus { outline: none; }
+  .card:focus .poster { box-shadow: 0 0 0 3px #6b6bff; }
+  .rate { position: absolute; left: 6px; top: 6px; padding: 2px 7px; border-radius: 999px; background: rgba(0, 0, 0, 0.72); font-size: 0.72rem; font-weight: 700; }
+  .card-title { margin-top: 7px; font-size: 0.86rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .card-sub { font-size: 0.76rem; color: #8b8b99; }
+  .note { padding: 40px 0; text-align: center; color: #8b8b99; }
+
+  .stage { position: relative; width: 100%; padding-top: 56.25%; margin-top: 12px; border-radius: 14px; overflow: hidden; background: #000 center / cover no-repeat; }
+  .stage iframe, .stage .cover { position: absolute; top: 0; left: 0; width: 100%; height: 100%; border: 0; }
+  .cover { display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.45); cursor: pointer; border: 0; }
+  .cover span { width: 74px; height: 74px; border-radius: 50%; background: #f2f2f5; display: flex; align-items: center; justify-content: center; }
+  .cover svg { margin-left: 5px; }
+  .stage-msg { position: absolute; left: 0; right: 0; bottom: 0; padding: 10px 14px; background: rgba(0, 0, 0, 0.75); font-size: 0.85rem; }
+  @media (min-width: 1100px) { .stage { max-height: 76vh; padding-top: min(56.25%, 76vh); } }
+
+  .sources { display: flex; flex-wrap: wrap; align-items: center; margin: 12px 0 0; }
+  .sources > * { margin: 0 8px 8px 0; }
+  .sources-label { font-size: 0.78rem; color: #8b8b99; text-transform: uppercase; letter-spacing: 0.06em; }
+  .chip { border: 1px solid #2a2a35; background: #14141b; padding: 7px 13px; border-radius: 999px; font-size: 0.84rem; font-weight: 600; cursor: pointer; }
+  .chip:hover { border-color: #4a4a5c; }
+  .chip.is-on { background: #6b6bff; border-color: #6b6bff; color: #fff; }
+  .langs { margin-top: 14px; }
+  .extra { display: flex; flex-wrap: wrap; align-items: center; font-size: 0.82rem; color: #8b8b99; min-height: 24px; }
+  .extra > * { margin-right: 10px; }
+  .extra a { text-decoration: underline; }
+  .extra input { width: 90px; padding: 4px 8px; border-radius: 8px; border: 1px solid #2a2a35; background: #14141b; }
+
+  .info h1 { font-size: 1.5rem; margin: 16px 0 4px; }
+  .meta { color: #9d9dab; font-size: 0.88rem; }
+  .overview { max-width: 900px; color: #c9c9d3; }
+  .season-bar { display: flex; align-items: center; margin: 20px 0 10px; }
+  .season-bar select { padding: 8px 12px; border-radius: 10px; border: 1px solid #2a2a35; background: #14141b; }
+  .eps { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); grid-gap: 10px; gap: 10px; }
+  .ep { display: flex; align-items: center; padding: 8px; border-radius: 12px; border: 1px solid #1f1f28; background: #121218; cursor: pointer; text-align: left; }
+  .ep:hover { border-color: #3a3a48; }
+  .ep.is-on { border-color: #6b6bff; background: #17172a; }
+  .ep.is-future { opacity: 0.45; }
+  .ep img, .ep .ph { margin-right: 10px; flex: 0 0 96px; width: 96px; height: 54px; border-radius: 8px; object-fit: cover; background: #1f1f28; }
+  .ep-n { font-size: 0.74rem; color: #8b8b99; }
+  .ep-t { font-size: 0.86rem; font-weight: 600; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+  /* TV mode (remote / D-pad). Only applies when the device is detected as a TV or opened with ?tv=1. */
+  html[data-tv="1"] { font-size: calc(10px + 0.5vw); }
+  html[data-tv="1"] .card { flex-basis: 13.2vw; transition: transform 140ms ease; }
+  html[data-tv="1"] .grid { grid-template-columns: repeat(6, 1fr); }
+  html[data-tv="1"] main { max-width: none; padding-left: 3vw; padding-right: 3vw; }
+  html[data-tv="1"] .bar { padding-left: 3vw; padding-right: 3vw; }
+  /* Leave the source chips and the title on screen under the artwork. */
+  html[data-tv="1"] .stage:not(.is-theatre) { padding-top: 0; height: 52vh; max-height: none; }
+  html[data-tv="1"] :focus { outline: none; }
+  html[data-tv="1"] .back:focus, html[data-tv="1"] .tab:focus, html[data-tv="1"] .chip:focus, html[data-tv="1"] .ep:focus,
+  html[data-tv="1"] .search input:focus, html[data-tv="1"] select:focus, html[data-tv="1"] .extra a:focus, html[data-tv="1"] .extra input:focus { box-shadow: 0 0 0 3px #fff; border-color: transparent; }
+  html[data-tv="1"] .card:focus .poster { box-shadow: 0 0 0 4px #fff; }
+  html[data-tv="1"] .card:focus { transform: scale(1.05); }
+  html[data-tv="1"] .row { padding: 1.2vw 1vw 1.4vw; margin: 0 -1vw; }
+  html[data-tv="1"] .cover span { transition: transform 140ms ease; }
+  html[data-tv="1"] .cover:focus span { box-shadow: 0 0 0 6px rgba(255, 255, 255, 0.55); transform: scale(1.1); }
+  /* On a TV the player takes the whole screen; Back returns to the title page. */
+  .stage.is-theatre { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; max-height: none; margin: 0; padding: 0; border-radius: 0; z-index: 50; }
+</style>
+</head>
+<body>
+<header class="bar">
+  <a class="back" href="/" title="Back to your Cinewave library">
+    <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M12.3 4.2a.9.9 0 0 1 0 1.3L7.9 10l4.4 4.5a.9.9 0 1 1-1.3 1.3l-5-5.1a.9.9 0 0 1 0-1.3l5-5.1a.9.9 0 0 1 1.3-.1Z"/></svg>
+    Cinewave
+  </a>
+  <nav class="tabs" aria-label="Browse">
+    <button type="button" class="tab" data-tab="movie">Movies</button>
+    <button type="button" class="tab" data-tab="tv">TV</button>
+    <button type="button" class="tab" data-tab="anime">Anime</button>
+  </nav>
+  <form class="search" id="search" role="search">
+    <input type="search" id="q" placeholder="Search movies, shows, anime" autocomplete="off" aria-label="Search">
+  </form>
+</header>
+<main id="view"></main>
+
+<script>
+(function () {
+  'use strict';
+  // Written for old WebViews too (Chrome 66): no optional chaining, no ??.
+
+  var IMG = 'https://image.tmdb.org/t/p/';
+  var view = document.getElementById('view');
+  var qInput = document.getElementById('q');
+
+  // ---- TV detection: same rule and same stored switch (?tv=1 / ?tv=0) as the library app ----
+  var TV = (function () {
+    var force = (/[?&]tv=([01])/.exec(location.search) || [])[1];
+    var saved = null;
+    try {
+      if (force) localStorage.setItem('cinewave-tv', force);
+      saved = localStorage.getItem('cinewave-tv');
+    } catch (e) { /* private mode */ }
+    if (force) return force === '1';
+    if (saved) return saved === '1';
+    var ua = navigator.userAgent || '';
+    return /(SmartTV|Smart-TV|GoogleTV|Google TV|Android ?TV|AndroidTV|\bAFT[A-Za-z0-9]+|Tizen|Web0S|WebOS|webOS|HbbTV|BRAVIA|AQUOS|NetCast|NETTV|VIDAA|Viera|SonyCEBrowser|Philips.*TV|Hisense|InettvBrowser|POV_TV|DTV|Roku|CrKey)/i.test(ua) || /\bTV\b/.test(ua);
+  })();
+  if (TV) document.documentElement.setAttribute('data-tv', '1');
+  var player = null;        // { stop } while a title page is showing
+  // A player that cannot be sandboxed may try to send this whole tab to another site (an ad, or
+  // a fake sign-in page). While one is mounted the browser asks before leaving; our own links
+  // set `leaving` first so they are not questioned.
+  var guard = false;
+  var leaving = false;
+  window.addEventListener('beforeunload', function (e) {
+    if (!guard || leaving) return undefined;
+    e.preventDefault();
+    e.returnValue = '';
+    return '';
+  });
+  document.addEventListener('click', function (e) {
+    var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (a && a.target !== '_blank' && a.getAttribute('href').charAt(0) !== '#') leaving = true;
+  }, true);
+  var playPushed = false;   // a history entry was added for the full-screen player
+  var navigated = false;    // the viewer has pressed a key since this view was drawn
+  function focusIfIdle(node) {
+    if (!TV || !node) return;
+    var active = document.activeElement;
+    if (!navigated || !active || active === document.body || !document.body.contains(active)) {
+      node.focus();
+      if (!navigated) window.scrollTo(0, 0);
+    }
+  }
+
+  // ---- Players. Each builds an embed URL from TMDB ids. Add or remove entries here. ----
+  // m = { id, season, episode } (season/episode only for TV).
+  var SOURCES = [
+    // First entry is the default. Nxsha's /embed/ route is the bare player, without its site chrome.
+    { id: 'nxsha', name: 'Nxsha', sandbox: true,
+      movie: function (m) { return 'https://nxsha.space/embed/movie/' + m.id; },
+      tv: function (m) { return 'https://nxsha.space/embed/tv/' + m.id + '/' + m.season + '/' + m.episode; } },
+    { id: 'vidfast', name: 'VidFast',
+      movie: function (m) { return 'https://vidfast.vc/movie/' + m.id + '?autoPlay=true'; },
+      tv: function (m) { return 'https://vidfast.vc/tv/' + m.id + '/' + m.season + '/' + m.episode + '?autoPlay=true&nextButton=true'; } },
+    { id: 'zxcstream', name: 'ZXCStream',
+      movie: function (m) { return 'https://zxcstream.cc/player/movie/' + m.id; },
+      tv: function (m) { return 'https://zxcstream.cc/player/tv/' + m.id + '/' + m.season + '/' + m.episode; } },
+    { id: 'vidstuck', name: 'VidStuck',
+      movie: function (m) { return 'https://vidstuck.cc/embed/movie/' + m.id; },
+      tv: function (m) { return 'https://vidstuck.cc/embed/tv/' + m.id + '/' + m.season + '/' + m.episode; } },
+    { id: 'ogpirate', name: 'OGPirate', sandbox: true,
+      movie: function (m) { return 'https://embed.theogpiratebot.online/embed/movie/' + m.id; },
+      tv: function (m) { return 'https://embed.theogpiratebot.online/embed/tv/' + m.id + '/' + m.season + '/' + m.episode; } },
+    { id: 'bingr', name: 'Bingr',
+      movie: function (m) { return 'https://www.bingr.one/watch/movie/' + m.id; },
+      tv: function (m) { return 'https://www.bingr.one/watch/tv/' + m.id + '/' + m.season + '/' + m.episode; } },
+    // Anime only: keyed by MyAnimeList id, looked up through AniList from the TMDB title.
+    { id: 'megaplay', name: 'MegaPlay', animeOnly: true, referrer: true,
+      anime: function (malId, episode, lang) { return 'https://megaplay.buzz/stream/mal/' + malId + '/' + episode + '/' + lang; } }
+  ];
+
+  // ---- helpers ----
+  function store(key, value) {
+    try {
+      if (value === undefined) return localStorage.getItem('explore.' + key);
+      localStorage.setItem('explore.' + key, value);
+    } catch (e) { /* private mode */ }
+    return null;
+  }
+  function el(tag, cls, text) {
+    var node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined && text !== null) node.textContent = text;
+    return node;
+  }
+  function tmdb(path, params) {
+    var qs = 'path=' + encodeURIComponent(path);
+    Object.keys(params || {}).forEach(function (k) { qs += '&' + encodeURIComponent(k) + '=' + encodeURIComponent(params[k]); });
+    return fetch('/api/explore/tmdb?' + qs, { credentials: 'same-origin' }).then(function (res) {
+      if (res.status === 401) { leaving = true; location.href = '/login'; throw new Error('Signed out.'); }
+      return res.json().then(function (body) {
+        if (!res.ok) throw new Error((body && body.error) || 'Could not load.');
+        return body;
+      });
+    });
+  }
+  function isAnime(d) {
+    var genres = d.genres ? d.genres.map(function (g) { return g.id; }) : (d.genre_ids || []);
+    return genres.indexOf(16) !== -1 && d.original_language === 'ja';
+  }
+  function yearOf(d) { return String(d.release_date || d.first_air_date || '').slice(0, 4); }
+
+  // ---- browse ----
+  var ANIME = { with_genres: 16, with_original_language: 'ja' };
+  function withAnime(extra) { var out = {}; [ANIME, extra].forEach(function (o) { Object.keys(o).forEach(function (k) { out[k] = o[k]; }); }); return out; }
+  var ROWS = {
+    movie: [
+      ['Trending this week', 'trending/movie/week', {}, 'movie'],
+      ['In cinemas', 'movie/now_playing', {}, 'movie'],
+      ['Popular', 'movie/popular', {}, 'movie'],
+      ['Top rated', 'movie/top_rated', {}, 'movie']
+    ],
+    tv: [
+      ['Trending this week', 'trending/tv/week', {}, 'tv'],
+      ['On the air', 'tv/on_the_air', {}, 'tv'],
+      ['Popular', 'tv/popular', {}, 'tv'],
+      ['Top rated', 'tv/top_rated', {}, 'tv']
+    ],
+    anime: [
+      ['Popular anime', 'discover/tv', withAnime({ sort_by: 'popularity.desc' }), 'tv'],
+      ['Top rated anime', 'discover/tv', withAnime({ sort_by: 'vote_average.desc', 'vote_count.gte': 300 }), 'tv'],
+      ['Anime movies', 'discover/movie', withAnime({ sort_by: 'popularity.desc' }), 'movie']
+    ]
+  };
+
+  // Language preference for the Movies and TV suggestions (anime is Japanese by definition).
+  var LANGS = [['te', 'Telugu'], ['hi', 'Hindi'], ['ta', 'Tamil'], ['ml', 'Malayalam'], ['kn', 'Kannada'], ['en', 'English'], ['ko', 'Korean'], ['ja', 'Japanese'], ['es', 'Spanish']];
+  function pickedLangs() {
+    var saved = String(store('browseLangs') || '').split(',');
+    return LANGS.map(function (l) { return l[0]; }).filter(function (code) { return saved.indexOf(code) !== -1; });
+  }
+  function day(offset) { return new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10); }
+  function langRows(tab, langs) {
+    var date = tab === 'movie' ? 'primary_release_date' : 'first_air_date';
+    function q(extra) { extra.with_original_language = langs.join('|'); return extra; }
+    var fresh = q({ sort_by: 'popularity.desc' }); fresh[date + '.gte'] = day(-120); fresh[date + '.lte'] = day(0);
+    var latest = q({ sort_by: date + '.desc', 'vote_count.gte': 3 }); latest[date + '.lte'] = day(0);
+    return [
+      ['New and popular', 'discover/' + tab, fresh, tab],
+      ['Latest releases', 'discover/' + tab, latest, tab],
+      ['Popular', 'discover/' + tab, q({ sort_by: 'popularity.desc' }), tab],
+      ['Top rated', 'discover/' + tab, q({ sort_by: 'vote_average.desc', 'vote_count.gte': tab === 'movie' ? 80 : 30 }), tab]
+    ];
+  }
+  function langBar(tab) {
+    var bar = el('div', 'sources langs');
+    var picked = pickedLangs();
+    bar.appendChild(el('span', 'sources-label', 'Language'));
+    function chip(code, name, on) {
+      var b = el('button', 'chip' + (on ? ' is-on' : ''), name);
+      b.type = 'button';
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      b.setAttribute('data-lang', code);
+      b.addEventListener('click', function () {
+        var next = code ? picked.filter(function (c) { return c !== code; }) : [];
+        if (code && picked.indexOf(code) === -1) next.push(code);
+        store('browseLangs', next.join(','));
+        showBrowse(tab);
+        var again = view.querySelector('.langs [data-lang="' + code + '"]');
+        if (again) again.focus();
+      });
+      bar.appendChild(b);
+    }
+    chip('', 'All', !picked.length);
+    LANGS.forEach(function (l) { chip(l[0], l[1], picked.indexOf(l[0]) !== -1); });
+    return bar;
+  }
+
+  function card(item, type) {
+    var a = el('a', 'card');
+    a.href = '#/' + type + '/' + item.id;
+    var poster = el('div', 'poster');
+    if (item.poster_path) {
+      var img = el('img');
+      img.loading = 'lazy';
+      img.alt = '';
+      img.src = IMG + 'w342' + item.poster_path;
+      poster.appendChild(img);
+    }
+    if (item.vote_average) poster.appendChild(el('span', 'rate', '★ ' + Number(item.vote_average).toFixed(1)));
+    a.appendChild(poster);
+    a.appendChild(el('div', 'card-title', item.title || item.name || 'Untitled'));
+    a.appendChild(el('div', 'card-sub', [yearOf(item), type === 'tv' ? 'Series' : 'Movie'].filter(Boolean).join(' · ')));
+    return a;
+  }
+
+  function showBrowse(tab) {
+    player = null;
+    store('tab', tab);
+    view.textContent = '';
+    var langs = tab === 'anime' ? [] : pickedLangs();
+    if (tab !== 'anime') view.appendChild(langBar(tab));
+    (langs.length ? langRows(tab, langs) : ROWS[tab]).forEach(function (row) {
+      var title = el('h2', '', row[0]);
+      var strip = el('div', 'row');
+      title.hidden = true;
+      view.appendChild(title);
+      view.appendChild(strip);
+      tmdb(row[1], row[2]).then(function (data) {
+        var items = (data.results || []).filter(function (it) { return it.poster_path; });
+        if (!items.length) return;
+        title.hidden = false;
+        items.forEach(function (it) { strip.appendChild(card(it, row[3])); });
+        focusIfIdle(view.querySelector('.card'));
+      }).catch(function (err) {
+        if (!view.querySelector('.note')) view.appendChild(el('p', 'note', err.message));
+      });
+    });
+  }
+
+  function showSearch(query) {
+    player = null;
+    view.textContent = '';
+    view.appendChild(el('h2', '', 'Results for “' + query + '”'));
+    var grid = el('div', 'grid');
+    view.appendChild(grid);
+    tmdb('search/multi', { query: query }).then(function (data) {
+      var items = (data.results || []).filter(function (it) { return (it.media_type === 'movie' || it.media_type === 'tv') && it.poster_path; });
+      if (!items.length) { view.appendChild(el('p', 'note', 'Nothing found.')); return; }
+      items.forEach(function (it) { grid.appendChild(card(it, it.media_type)); });
+      if (TV) grid.firstChild.focus();
+    }).catch(function (err) { view.appendChild(el('p', 'note', err.message)); });
+  }
+
+  // ---- MyAnimeList id for MegaPlay (AniList search knows it as idMal) ----
+  var anilistCache = {};
+  function anilistId(detail, type, seasonInfo) {
+    var overrideKey = 'mal.' + type + '.' + detail.id + '.' + (seasonInfo ? seasonInfo.season_number : 0);
+    var override = Number(store(overrideKey));
+    if (override) return Promise.resolve(override);
+    if (anilistCache[overrideKey]) return Promise.resolve(anilistCache[overrideKey]);
+    var title = detail.original_name || detail.original_title || detail.name || detail.title;
+    var query = 'query($s:String){Page(perPage:12){media(search:$s,type:ANIME,sort:SEARCH_MATCH){id idMal format seasonYear}}}';
+    return fetch('https://graphql.anilist.co', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ query: query, variables: { s: title } })
+    }).then(function (res) { return res.json(); }).then(function (body) {
+      var media = (body && body.data && body.data.Page && body.data.Page.media) || [];
+      var wanted = type === 'movie' ? ['MOVIE'] : ['TV', 'TV_SHORT', 'ONA'];
+      media = media.filter(function (m) { return m.idMal; });
+      var pool = media.filter(function (m) { return wanted.indexOf(m.format) !== -1; });
+      if (!pool.length) pool = media;
+      if (!pool.length) throw new Error('Not found on AniList.');
+      // TMDB groups cours as seasons; AniList lists each as its own entry. Match by air year.
+      var year = Number(String((seasonInfo && seasonInfo.air_date) || '').slice(0, 4));
+      var pick = (year && seasonInfo.season_number > 1 && pool.filter(function (m) { return m.seasonYear === year; })[0]) || pool[0];
+      anilistCache[overrideKey] = pick.idMal;
+      return pick.idMal;
+    });
+  }
+
+  // ---- title page + player ----
+  function showTitle(type, id, season, episode) {
+    player = null;
+    view.textContent = '';
+    view.appendChild(el('p', 'note', 'Loading…'));
+    tmdb(type + '/' + id).then(function (detail) {
+      if (location.hash.indexOf('#/' + type + '/' + id) !== 0) return; // navigated away meanwhile
+      renderTitle(type, detail, season, episode);
+    }).catch(function (err) {
+      view.textContent = '';
+      view.appendChild(el('p', 'note', err.message));
+    });
+  }
+
+  function renderTitle(type, detail, season, episode) {
+    var anime = isAnime(detail);
+    var sources = SOURCES.filter(function (s) { return anime || !s.animeOnly; });
+    var saved = store(anime ? 'source.anime' : 'source');
+    var current = sources.filter(function (s) { return s.id === saved; })[0] || sources[0];
+    var lang = store('lang') === 'dub' ? 'dub' : 'sub';
+    var playing = false;
+    var seasonInfo = null;
+    var seasons = (detail.seasons || []).filter(function (s) { return s.season_number > 0 && s.episode_count > 0; });
+    if (type === 'tv' && !seasons.length) seasons = (detail.seasons || []).slice();
+    var state = { id: detail.id, season: season || (seasons[0] ? seasons[0].season_number : 1), episode: episode || 1 };
+
+    view.textContent = '';
+    var stage = el('div', 'stage');
+    if (detail.backdrop_path) stage.style.backgroundImage = 'url(' + IMG + 'w1280' + detail.backdrop_path + ')';
+    var cover = el('button', 'cover');
+    cover.type = 'button';
+    cover.setAttribute('aria-label', 'Play');
+    cover.innerHTML = '<span><svg viewBox="0 0 24 24" width="34" height="34" aria-hidden="true"><path fill="#0b0b0f" d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5Z"/></svg></span>';
+    stage.appendChild(cover);
+    view.appendChild(stage);
+
+    var chips = el('div', 'sources');
+    chips.appendChild(el('span', 'sources-label', 'Source'));
+    sources.forEach(function (s) {
+      var chip = el('button', 'chip' + (s === current ? ' is-on' : ''), s.name);
+      chip.type = 'button';
+      chip.addEventListener('click', function () {
+        current = s;
+        store(anime ? 'source.anime' : 'source', s.id);
+        Array.prototype.forEach.call(chips.querySelectorAll('.chip'), function (c) { c.classList.toggle('is-on', c === chip); });
+        play();
+      });
+      chips.appendChild(chip);
+    });
+    view.appendChild(chips);
+    var extra = el('div', 'extra');
+    view.appendChild(extra);
+
+    function mount(src) {
+      stage.textContent = '';
+      var frame = el('iframe');
+      frame.allowFullscreen = true;
+      frame.setAttribute('allow', 'autoplay; encrypted-media; fullscreen; picture-in-picture');
+      // Players are not told which site embeds them, unless they refuse to play without it.
+      frame.setAttribute('referrerpolicy', current.referrer ? 'origin' : 'no-referrer');
+      // Where the player tolerates it: no pop-ups and no navigating this page away. (Most
+      // players detect a sandbox and refuse to play, so this is opt-in per source.)
+      if (current.sandbox) frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-presentation');
+      frame.src = src;
+      stage.appendChild(frame);
+      var inApp = navigator.userAgent.indexOf('CinewaveAndroid') !== -1 || navigator.userAgent.indexOf('CinewaveTV') !== -1;
+      // The apps refuse such redirects themselves; a TV browser is spared a dialog it may not handle.
+      guard = !current.sandbox && !inApp && !TV;
+      if (TV) {
+        // Full screen, with the remote's keys going to the player inside the frame.
+        stage.classList.add('is-theatre');
+        if (!playPushed) { history.pushState({ explorePlayer: true }, '', location.href); playPushed = true; }
+        try { frame.focus(); } catch (e) { /* ignore */ }
+      }
+      // The Android and TV apps keep players inside the app, so there is no new tab to offer there.
+      var ua = navigator.userAgent;
+      if (ua.indexOf('CinewaveAndroid') !== -1 || ua.indexOf('CinewaveTV') !== -1) {
+        extra.insertBefore(el('span', '', 'Not loading? Try another source.'), extra.firstChild);
+        return;
+      }
+      var open = el('a', '', 'Open in new tab');
+      open.href = src;
+      open.target = '_blank';
+      open.rel = 'noopener noreferrer';
+      extra.insertBefore(open, extra.firstChild);
+      extra.insertBefore(el('span', '', 'Not loading? Try another source, or'), extra.firstChild);
+      if (!current.sandbox) extra.appendChild(el('span', '', ' · This source can open ad tabs: close them, and never sign in on a page it opens.'));
+    }
+    function stageMessage(text) {
+      stage.textContent = '';
+      stage.appendChild(el('div', 'stage-msg', text));
+    }
+
+    function megaplayControls() {
+      ['sub', 'dub'].forEach(function (l) {
+        var b = el('button', 'chip' + (l === lang ? ' is-on' : ''), l === 'sub' ? 'Sub' : 'Dub');
+        b.type = 'button';
+        b.addEventListener('click', function () { lang = l; store('lang', l); play(); });
+        extra.appendChild(b);
+      });
+      var key = 'mal.' + type + '.' + detail.id + '.' + (seasonInfo ? seasonInfo.season_number : 0);
+      extra.appendChild(el('span', '', 'Wrong anime? MyAnimeList id:'));
+      var input = el('input');
+      input.inputMode = 'numeric';
+      input.value = store(key) || '';
+      input.addEventListener('change', function () { store(key, String(Number(input.value) || '')); play(); });
+      extra.appendChild(input);
+    }
+
+    function play() {
+      playing = true;
+      extra.textContent = '';
+      if (current.animeOnly) {
+        megaplayControls();
+        stageMessage('Finding this anime…');
+        var wanted = state.season + '/' + state.episode + '/' + lang;
+        anilistId(detail, type, seasonInfo).then(function (aid) {
+          if (!current.animeOnly || wanted !== state.season + '/' + state.episode + '/' + lang) return;
+          mount(current.anime(aid, type === 'tv' ? state.episode : 1, lang));
+        }).catch(function () {
+          stageMessage('Could not match this anime. Enter its MyAnimeList id below, or pick another source.');
+        });
+        return;
+      }
+      mount(current[type](state));
+    }
+    cover.addEventListener('click', play);
+    player = {
+      stop: function () {
+        guard = false;
+        if (!playing) return;
+        playing = false;
+        stage.classList.remove('is-theatre');
+        stage.textContent = '';
+        stage.appendChild(cover);
+        extra.textContent = '';
+        var on = view.querySelector('.ep.is-on');
+        Array.prototype.forEach.call(view.querySelectorAll('.ep'), function (b) { b.classList.remove('is-on'); });
+        (on || cover).focus();
+      }
+    };
+    if (TV && !(season && episode)) cover.focus();
+
+    var info = el('div', 'info');
+    info.appendChild(el('h1', '', detail.title || detail.name));
+    var runtime = detail.runtime ? Math.floor(detail.runtime / 60) + 'h ' + (detail.runtime % 60) + 'm' : '';
+    var meta = [yearOf(detail), runtime, type === 'tv' && detail.number_of_seasons ? detail.number_of_seasons + ' season' + (detail.number_of_seasons > 1 ? 's' : '') : '',
+      (detail.genres || []).map(function (g) { return g.name; }).join(', '),
+      detail.vote_average ? '★ ' + Number(detail.vote_average).toFixed(1) : ''].filter(Boolean).join(' · ');
+    info.appendChild(el('div', 'meta', meta));
+    info.appendChild(el('p', 'overview', detail.overview || ''));
+    view.appendChild(info);
+    if (type !== 'tv') return;
+
+    var bar = el('div', 'season-bar');
+    var select = el('select');
+    select.setAttribute('aria-label', 'Season');
+    seasons.forEach(function (s) {
+      var opt = el('option', '', s.name || 'Season ' + s.season_number);
+      opt.value = s.season_number;
+      select.appendChild(opt);
+    });
+    select.value = state.season;
+    bar.appendChild(select);
+    view.appendChild(bar);
+    var eps = el('div', 'eps');
+    view.appendChild(eps);
+
+    function loadSeason(autoplay) {
+      eps.textContent = '';
+      seasonInfo = seasons.filter(function (s) { return s.season_number === state.season; })[0] || null;
+      tmdb('tv/' + detail.id + '/season/' + state.season).then(function (data) {
+        var today = new Date().toISOString().slice(0, 10);
+        (data.episodes || []).forEach(function (ep) {
+          var b = el('button', 'ep');
+          b.type = 'button';
+          b.dataset.ep = ep.episode_number;
+          if (ep.air_date && ep.air_date > today) b.classList.add('is-future');
+          if (ep.still_path) {
+            var img = el('img');
+            img.loading = 'lazy';
+            img.alt = '';
+            img.src = IMG + 'w185' + ep.still_path;
+            b.appendChild(img);
+          } else b.appendChild(el('span', 'ph'));
+          var text = el('span');
+          text.appendChild(el('div', 'ep-n', 'Episode ' + ep.episode_number));
+          text.appendChild(el('div', 'ep-t', ep.name || ''));
+          b.appendChild(text);
+          b.addEventListener('click', function () { pickEpisode(ep.episode_number); });
+          eps.appendChild(b);
+        });
+        markEpisode();
+        if (autoplay) play();
+      }).catch(function (err) { eps.appendChild(el('p', 'note', err.message)); });
+    }
+    function markEpisode() {
+      Array.prototype.forEach.call(eps.children, function (b) {
+        b.classList.toggle('is-on', playing && Number(b.dataset.ep) === state.episode);
+      });
+    }
+    function pickEpisode(n) {
+      state.episode = n;
+      // Keeps the link shareable without stacking a history entry per episode.
+      history.replaceState(null, '', '#/tv/' + detail.id + '/' + state.season + '/' + n);
+      play();
+      markEpisode();
+      window.scrollTo(0, 0);
+    }
+    select.addEventListener('change', function () {
+      state.season = Number(select.value);
+      state.episode = 1;
+      loadSeason(false);
+    });
+    loadSeason(Boolean(season && episode));
+  }
+
+  // ---- routing ----
+  function route() {
+    var parts = location.hash.replace(/^#\/?/, '').split('/');
+    var tab = '';
+    navigated = false;
+    window.scrollTo(0, 0);
+    if ((parts[0] === 'movie' || parts[0] === 'tv') && /^\d+$/.test(parts[1] || '')) {
+      showTitle(parts[0], Number(parts[1]), Number(parts[2]) || 0, Number(parts[3]) || 0);
+    } else if (parts[0] === 'search' && parts[1]) {
+      var query = decodeURIComponent(parts.slice(1).join('/'));
+      qInput.value = query;
+      showSearch(query);
+    } else {
+      tab = ROWS[parts[1]] ? parts[1] : (ROWS[store('tab')] ? store('tab') : 'movie');
+      showBrowse(tab);
+    }
+    Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (b) { b.classList.toggle('is-on', b.dataset.tab === tab); });
+  }
+  Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (b) {
+    b.addEventListener('click', function () {
+      qInput.value = '';
+      var next = '#/browse/' + b.dataset.tab;
+      if (location.hash === next) route(); else location.hash = next;
+    });
+  });
+  document.getElementById('search').addEventListener('submit', function (event) {
+    event.preventDefault();
+    var query = qInput.value.trim();
+    if (query) location.hash = '#/search/' + encodeURIComponent(query);
+    qInput.blur();
+  });
+  // ---- remote / D-pad (TV only) ----
+  var NAV = '.back, .tab, #q, .card, .cover, .chip, .extra a, .extra input, select, .ep';
+  var DIRS = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down', Left: 'left', Right: 'right', Up: 'up', Down: 'down', 37: 'left', 38: 'up', 39: 'right', 40: 'down' };
+  function overlap(a1, a2, b1, b2) { return Math.min(a2, b2) - Math.max(a1, b1) > 4; }
+  function moveFocus(dir) {
+    var all = Array.prototype.filter.call(document.querySelectorAll(NAV), function (n) { return n.getClientRects().length > 0; });
+    var cur = document.activeElement;
+    if (all.indexOf(cur) === -1) {
+      var first = view.querySelector(NAV) || all[0];
+      if (first) first.focus();
+      return;
+    }
+    var a = cur.getBoundingClientRect();
+    var best = null;
+    var bestScore = Infinity;
+    var horizontal = dir === 'left' || dir === 'right';
+    all.forEach(function (n) {
+      if (n === cur) return;
+      var b = n.getBoundingClientRect();
+      var ahead = dir === 'left' ? a.left - b.right : dir === 'right' ? b.left - a.right : dir === 'up' ? a.top - b.bottom : b.top - a.bottom;
+      if (ahead < -4) return;
+      var aligned = horizontal ? overlap(a.top, a.bottom, b.top, b.bottom) : overlap(a.left, a.right, b.left, b.right);
+      // Left/right never leave the current row; up/down prefer what sits directly above or below.
+      if (horizontal && !aligned) return;
+      var side = aligned ? 0 : Math.min(Math.abs(b.left - a.left), Math.abs(b.right - a.right), Math.abs((b.left + b.right) / 2 - (a.left + a.right) / 2));
+      var score = Math.max(ahead, 0) + side * 2;
+      if (score < bestScore) { bestScore = score; best = n; }
+    });
+    if (!best) return;
+    best.focus();
+    if (best.scrollIntoView) best.scrollIntoView({ block: 'center', inline: 'center' });
+  }
+  function goBack() {
+    if (playPushed || /^#\/(movie|tv|search)\//.test(location.hash)) history.back();
+    else location.href = '/';
+  }
+  if (TV) {
+    window.addEventListener('popstate', function () {
+      // Back while the full-screen player is open closes it and stays on the title page.
+      if (playPushed) { playPushed = false; if (player) player.stop(); }
+    });
+    document.addEventListener('keydown', function (event) {
+      navigated = true;
+      var theatre = document.querySelector('.stage.is-theatre');
+      var target = event.target;
+      var dir = DIRS[event.key] || DIRS[event.keyCode];
+      var typing = target && target.tagName === 'INPUT';
+      // Samsung (10009) and LG (461) send their own Back codes.
+      if (event.key === 'Escape' || event.key === 'GoBack' || event.key === 'BrowserBack' || event.keyCode === 10009 || event.keyCode === 461 || (event.key === 'Backspace' && !typing)) {
+        event.preventDefault();
+        goBack();
+        return;
+      }
+      if (theatre) {
+        // Keys that land outside the frame are handed back to the player.
+        var frame = theatre.querySelector('iframe');
+        if (frame && (dir || event.key === 'Enter')) frame.focus();
+        return;
+      }
+      if (dir) {
+        if (typing && (dir === 'left' || dir === 'right') && target.value) return; // caret movement
+        event.preventDefault();
+        moveFocus(dir);
+        return;
+      }
+      if ((event.key === 'Enter' || event.keyCode === 13) && target && target.tagName === 'SELECT' && target.showPicker) {
+        event.preventDefault();
+        try { target.showPicker(); } catch (e) { /* ignore */ }
+      }
+    });
+  }
+  window.addEventListener('hashchange', route);
+  route();
+})();
+</script>
+</body>
+</html>
