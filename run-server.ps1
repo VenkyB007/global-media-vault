@@ -38,6 +38,13 @@ $env:HLS_MAX_SESSIONS = "6"            # concurrent live transcodes (only used f
 # Log files for the server output
 $LogFile = Join-Path $ProjectDir 'server.log'
 $ErrFile = Join-Path $ProjectDir 'server-error.log'
+# Start-Process truncates the redirect targets, so keep the previous run's log for diagnosis.
+foreach ($f in @($LogFile, $ErrFile)) {
+    if (Test-Path $f) {
+        $prev = [System.IO.Path]::ChangeExtension($f, '.prev.log')
+        try { Move-Item -Force $f $prev -ErrorAction Stop } catch { }
+    }
+}
 
 # Start node in the background, redirecting output to the logs
 $node = Get-Command node -ErrorAction Stop

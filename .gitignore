@@ -37,7 +37,12 @@ data/movie-added-by.json
 data/movie-requests.json
 data/my-list.json
 data/presence.json
+data/activity.json
 data/progress.json
 data/subtitles/
 data/telegram-join-status.json
 data/title-overrides.json
+data/audio-defaults.json
+data/deletions.jsonl
+data/lang-prefs.json
+data/package-sizes.json
