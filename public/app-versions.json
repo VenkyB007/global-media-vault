@@ -1,14 +1,14 @@
 {
   "android": {
-    "versionCode": 12,
-    "versionName": "1.11",
-    "notes": "",
-    "publishedAt": "2026-09-28T07:19:26.996Z"
+    "versionCode": 16,
+    "versionName": "1.15",
+    "notes": "Explore internet: blocks the ads shown by the players",
+    "publishedAt": "2026-11-25T02:20:52.817Z"
   },
   "tv": {
-    "versionCode": 9,
-    "versionName": "1.8",
-    "notes": "Waits for a new movie to finish preparing before streaming, shows progress, and can open it in VLC or MX Player meanwhile.",
-    "publishedAt": "2026-10-09T05:39:20.217Z"
+    "versionCode": 17,
+    "versionName": "1.16",
+    "notes": "",
+    "publishedAt": "2026-12-21T07:11:14.103Z"
   }
 }
