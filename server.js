@@ -9,13 +9,16 @@ const { ZipArchive } = require('archiver');
 const telegramBot = require('./telegram-bot');
 const { createPackagePipeline } = require('./lib/package-pipeline');
 const { createSubtitleStore } = require('./lib/subtitles');
+const { stripUploaderTags, hasUploaderTag } = require('./lib/release-name');
 const { createMetadataStore } = require('./lib/metadata');
-const { parseEpisode, createSeriesStore } = require('./lib/series');
+const { parseEpisode, seriesKey, createSeriesStore } = require('./lib/series');
 const { createSubSync } = require('./lib/subsync');
 const { createSubAligner } = require('./lib/subalign');
 const { createTheatre } = require('./lib/theatre');
 const { createPresence } = require('./lib/presence');
+const { createActivity } = require('./lib/activity');
 const { createMyList } = require('./lib/mylist');
+const { createOttReleases } = require('./lib/ott-releases');
 
 const ROOT = __dirname;
 const DATA = path.join(ROOT, 'data');
@@ -28,6 +31,7 @@ const ALBUMS_DB = path.join(DATA, 'albums.json');
 const SETTINGS = path.join(DATA, 'settings.json');
 const ENGAGEMENT = path.join(DATA, 'engagement.json');
 const PROGRESS = path.join(DATA, 'progress.json');
+const LANG_PREFS = path.join(DATA, 'lang-prefs.json');
 const SUBTITLES_DIR = path.join(DATA, 'subtitles');
 const METADATA_DIR = path.join(DATA, 'metadata');
 const KNOWN_MOVIES = path.join(DATA, 'known-movies.json');
@@ -63,6 +67,45 @@ async function setTitleOverride(id, title) {
   if (title) map[id] = title; else delete map[id];
   titleOverridesCache = map;
   await fsp.writeFile(TITLE_OVERRIDES_DB, JSON.stringify(map, null, 2) + '\n');
+}
+// Admin-set default audio language per film, keyed by media id ("tel", "hin", ...). The
+// file's own first track is otherwise the default, which is wrong for releases that put a
+// dub first (e.g. a Telugu film shipped as Telugu-Hindi with Hindi as track 0).
+const AUDIO_DEFAULTS_DB = path.join(DATA, 'audio-defaults.json');
+let audioDefaultsCache = null;
+function loadAudioDefaults() {
+  if (audioDefaultsCache) return audioDefaultsCache;
+  try {
+    const raw = JSON.parse(fs.readFileSync(AUDIO_DEFAULTS_DB, 'utf8'));
+    audioDefaultsCache = raw && typeof raw === 'object' ? raw : {};
+  } catch {
+    audioDefaultsCache = {};
+  }
+  return audioDefaultsCache;
+}
+function getAudioDefault(id) {
+  const v = loadAudioDefaults()[id];
+  return typeof v === 'string' && v.trim() ? v.trim().toLowerCase() : null;
+}
+async function setAudioDefault(id, lang) {
+  const map = { ...loadAudioDefaults() };
+  if (lang) map[id] = lang; else delete map[id];
+  audioDefaultsCache = map;
+  await fsp.writeFile(AUDIO_DEFAULTS_DB, JSON.stringify(map, null, 2) + '\n');
+}
+/** Track index the player should start on: the admin-set language if present, else the file's first track. */
+function defaultAudioIndex(id, audio) {
+  if (!Array.isArray(audio) || !audio.length) return null;
+  const want = getAudioDefault(id);
+  if (want) {
+    const hit = audio.find((a) => {
+      const code = String(a.language || '').toLowerCase();
+      return code === want || trackLangName(code).toLowerCase() === want
+        || trackLangName(code).toLowerCase() === trackLangName(want).toLowerCase();
+    });
+    if (hit) return { index: hit.index, admin: true };
+  }
+  return { index: audio[0].index, admin: false };
 }
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -115,12 +158,14 @@ const HLS_X264_THREADS = Math.max(2, Math.min(4, Math.floor(os.cpus().length / 2
 const HLS_VIDEO_ENCODER = String(process.env.HLS_VIDEO_ENCODER || '').trim().toLowerCase();
 const PACKAGES_DIR = path.join(DATA, 'packages');
 const TOOLS_DIR = path.join(ROOT, 'tools');
-/** Netflix-style storyboard: seek-sampled tiles packed into one JPEG sprite sheet. */
-const SEEK_SPRITE_TARGET = 60;
+/** Netflix-style storyboard: a tile every ~10 s, 10x10 tiles per JPEG sheet. */
+const SEEK_SPRITE_VERSION = 2; // bump to rebuild every storyboard
+const SEEK_SPRITE_MAX_TILES = 600; // long films space tiles out past 10 s
 const SEEK_SPRITE_COLS = 10;
-const SEEK_SPRITE_TILE_W = 160;
-const SEEK_SPRITE_TILE_H = 90;
+const SEEK_SPRITE_ROWS = 10;
+const SEEK_SPRITE_TILE_W = 320; // shown at ~240 CSS px, so sharp on HiDPI too
 const SEEK_SPRITE_MIN_INTERVAL = 10; // seconds between tiles
+const SEEK_DETECT_W = 640; // working width for tonemap + letterbox detection
 const SEEK_FRAME_INTERVAL = 2; // on-demand hover frame bucket (seconds)
 const SEEK_FRAME_CONCURRENCY = 3;
 const ACCEPTED = new Set([
@@ -225,6 +270,7 @@ async function ensureData() {
   try { await fsp.access(ACCESS_DB); } catch { await fsp.writeFile(ACCESS_DB, '{"admins":[],"guests":[],"pending":[],"grants":{},"passwords":{}}\n'); }
   if (AUTH_MODE === 'password') await getSessionSecret();
   await presence.load();
+  await activity.load();
 }
 async function getMedia() { return JSON.parse(await fsp.readFile(DB, 'utf8')); }
 async function saveMedia(media) { await fsp.writeFile(DB, JSON.stringify(media, null, 2) + '\n'); invalidateMediaCache(); }
@@ -259,6 +305,13 @@ function publicAdminSettings(settings) {
   out.hasOmdbApiKey = Boolean(out.omdbApiKey || process.env.OMDB_API_KEY);
   delete out.tmdbApiKey;
   delete out.omdbApiKey;
+  // The Telegram session string is a full login to that account. The Telegram panel
+  // reads its own masked view from /api/telegram/config, so nothing here needs it.
+  delete out.telegram;
+  if (out.googleAuth) {
+    out.googleAuth = { ...out.googleAuth };
+    delete out.googleAuth.clientSecret;
+  }
   if (out.notifyEmail?.smtp) {
     const hasPass = Boolean(out.notifyEmail.smtp.pass || process.env.SMTP_PASS || process.env.SMTP_PASSWORD);
     out.notifyEmail = {
@@ -283,6 +336,15 @@ function publicAdminSettings(settings) {
 }
 
 async function getSettings() { return JSON.parse(await fsp.readFile(SETTINGS, 'utf8')); }
+/** Free/total bytes on the drive holding the movie library (the data folder when none is set). */
+async function libraryDiskSpace() {
+  let folder = DATA;
+  try { folder = (await getSettings()).sharedFolder || DATA; } catch { /* keep DATA */ }
+  try {
+    const st = await fsp.statfs(folder);
+    return { path: folder, free: st.bavail * st.bsize, total: st.blocks * st.bsize };
+  } catch { return null; }
+}
 async function saveSettings(settings) { await fsp.writeFile(SETTINGS, JSON.stringify(settings, null, 2) + '\n'); invalidateMediaCache(); }
 // Resume points, keyed by viewer then item: { [viewerKey]: { [itemId]: {position,duration,updatedAt} } }.
 // Writes are debounced because the player heartbeats every 15s per active viewer.
@@ -375,6 +437,56 @@ async function readProgress(viewer, id) {
     audio: entry.audio === undefined ? null : Number(entry.audio),
     subtitle: entry.subtitle === undefined ? null : Number(entry.subtitle),
     updatedAt: entry.updatedAt || null,
+  };
+}
+
+// Each viewer's preferred audio / subtitle language, kept across every title until
+// they pick another one: { [viewerKey]: { audio: 'Telugu', subtitle: 'English'|'off' } }.
+// Language names (not codes) so 'tel', 'te' and 'telugu' all match the same choice.
+let langPrefsCache = null;
+function loadLangPrefs() {
+  if (langPrefsCache) return langPrefsCache;
+  try { langPrefsCache = JSON.parse(fs.readFileSync(LANG_PREFS, 'utf8')); }
+  catch { langPrefsCache = {}; }
+  if (!langPrefsCache || typeof langPrefsCache !== 'object') langPrefsCache = {};
+  return langPrefsCache;
+}
+
+function langPrefName(code) {
+  return trackLangName(String(code || '').replace(/[^a-z-]/gi, '').slice(0, 20)).toLowerCase();
+}
+
+async function recordLangPref(viewer, { audioLang, subLang } = {}) {
+  if (!viewer) return;
+  const store = loadLangPrefs();
+  const entry = { ...(store[viewer] || {}) };
+  if (audioLang !== undefined) {
+    const name = langPrefName(audioLang);
+    if (name) entry.audio = name;
+  }
+  if (subLang !== undefined) {
+    const name = subLang === 'off' ? 'off' : langPrefName(subLang);
+    if (name) entry.subtitle = name;
+  }
+  if (entry.audio === store[viewer]?.audio && entry.subtitle === store[viewer]?.subtitle) return;
+  entry.updatedAt = new Date().toISOString();
+  store[viewer] = entry;
+  try { await fsp.writeFile(LANG_PREFS, JSON.stringify(store, null, 2) + '\n'); }
+  catch { /* kept in memory; written again on the next change */ }
+}
+
+/** Track indexes matching the viewer's saved languages, or null where nothing matches. */
+function preferredTracks(viewer, audio, subtitles) {
+  const pref = viewer && loadLangPrefs()[viewer];
+  if (!pref) return { audio: null, subtitle: null };
+  const pick = (tracks, want) => {
+    if (!want || !Array.isArray(tracks)) return null;
+    const hit = tracks.find((t) => langPrefName(t.language) === want);
+    return hit ? hit.index : null;
+  };
+  return {
+    audio: pick(audio, pref.audio),
+    subtitle: pref.subtitle === 'off' ? -1 : pick(subtitles, pref.subtitle),
   };
 }
 
@@ -1154,6 +1266,11 @@ function canManageAccess(identity) {
   return isAdmin(identity);
 }
 
+/** Who queued each movie is owner-level info: superadmin plus the owner-granted `manageAdmins` admin. */
+function canSeeAddedBy(identity) {
+  return canManageAdmins(identity);
+}
+
 function canManageAdmins(identity) {
   if (isSuperadmin(identity)) return true;
   // Delegated admin management: an admin the superadmin granted the `manageAdmins`
@@ -1424,7 +1541,9 @@ function send(res, status, body, type = 'application/json; charset=utf-8') {
   res.writeHead(status, { 'Content-Type': type, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' });
   res.end(Buffer.isBuffer(body) || typeof body === 'string' ? body : JSON.stringify(body));
 }
-function contentType(file) { return { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8' }[path.extname(file)] || 'application/octet-stream'; }
+function contentType(file) { return { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json; charset=utf-8' }[path.extname(file)] || 'application/octet-stream'; }
+const PUBLIC_ICON_FILES = new Set(['/icon.svg', '/icon-192.png', '/icon-512.png', '/icon-1024.png', '/icon-maskable-512.png',
+  '/apple-touch-icon.png', '/apple-touch-icon-precomposed.png', '/favicon.ico', '/manifest.webmanifest']);
 async function serveFile(res, filename) { const content = await fsp.readFile(path.join(ROOT, 'public', filename)); send(res, 200, content, contentType(filename)); }
 
 // —— Signed file links for external players ——
@@ -1470,7 +1589,12 @@ async function folderItems(folder) {
       if (entry.isDirectory()) await walk(full);
       else if (entry.isFile()) {
         const ext = path.extname(entry.name).toLowerCase(); const mime = EXT_TO_MIME[ext];
-        if (mime) { const stat = await fsp.stat(full); found.push({ id: crypto.createHash('sha256').update(full).digest('hex').slice(0, 32), source: 'folder', file: full, name: path.relative(root, full), mime, size: stat.size, createdAt: stat.birthtime.toISOString() }); }
+        if (mime) {
+          const stat = await fsp.stat(full);
+          // A download that died before writing a byte (full disk, killed process) leaves
+          // a 0-byte file. It is not a movie: nothing can probe, package or play it.
+          if (!stat.size) continue;
+          found.push({ id: crypto.createHash('sha256').update(full).digest('hex').slice(0, 32), source: 'folder', file: full, name: path.relative(root, full), mime, size: stat.size, createdAt: stat.birthtime.toISOString() }); }
       }
     }
   }
@@ -1622,10 +1746,10 @@ function actorLabel(identity) {
   return String(identity?.ip || '');
 }
 
-/** Strip queued-by attribution from Telegram job payloads for everyone but the superadmin. */
+/** Strip queued-by attribution from Telegram job payloads for everyone but canSeeAddedBy(). */
 // Copies, never mutates — handleGetJobs() hands back the bot's live job objects.
 function redactJobAddedBy(payload, identity) {
-  if (getRole(identity) === 'superadmin') return payload;
+  if (canSeeAddedBy(identity)) return payload;
   const strip = (job) => {
     if (!job || typeof job !== 'object') return job;
     const { addedBy, ...rest } = job;
@@ -1810,20 +1934,25 @@ async function sendMovieEmails(notify, movies) {
     return;
   }
 
-  const titles = movies.map(movieDisplayName);
-  const subject = movies.length === 1
-    ? `New movie: ${titles[0]}`
-    : `${movies.length} new movies in Cinewave`;
+  const { lines: titles, seasons, films } = describeNewTitles(movies);
+  let subject;
+  if (titles.length === 1 && seasons === 1) subject = `New series: ${titles[0]}`;
+  else if (titles.length === 1) subject = `New movie: ${titles[0]}`;
+  else if (films === 0) subject = `${titles.length} new series in Cinewave`;
+  else subject = `${titles.length} new titles in Cinewave`;
+  const intro = titles.length === 1
+    ? (seasons === 1 ? 'A new series was added to Cinewave:' : 'A new movie was added to Cinewave:')
+    : 'New titles were added to Cinewave:';
   const vaultUrl = notify.vaultUrl || `http://127.0.0.1:${PORT}`;
   const text = [
-    movies.length === 1 ? 'A new movie was added to Cinewave:' : 'New movies were added to Cinewave:',
+    intro,
     '',
     ...titles.map((t) => `• ${t}`),
     '',
     `Open the vault: ${vaultUrl}`,
   ].join('\n');
   const html = `
-    <p>${movies.length === 1 ? 'A new movie was added to Cinewave:' : 'New movies were added to Cinewave:'}</p>
+    <p>${intro}</p>
     <ul>${titles.map((t) => `<li>${t.replace(/</g, '&lt;')}</li>`).join('')}</ul>
     <p><a href="${vaultUrl}">Open Cinewave</a></p>
   `;
@@ -1846,7 +1975,90 @@ async function sendMovieEmails(notify, movies) {
   }
 }
 
-async function checkNewMoviesAndNotify() {
+/**
+ * Collapse episodes of one season into a single line ("Show — Season 1, 6 episodes
+ * (E01–E06)"); films keep their own line.
+ */
+function describeNewTitles(items) {
+  const bySeason = new Map();
+  const lines = [];
+  let films = 0;
+  for (const item of items) {
+    const ep = parseEpisode(item.name);
+    if (!ep) { lines.push(movieDisplayName(item)); films += 1; continue; }
+    const key = `${ep.key}:${ep.season}`;
+    if (!bySeason.has(key)) {
+      bySeason.set(key, { title: ep.title, season: ep.season, episodes: [] });
+      lines.push(key); // placeholder keeps arrival order
+    }
+    bySeason.get(key).episodes.push(ep.episode);
+  }
+  const out = lines.map((line) => {
+    const group = bySeason.get(line);
+    if (!group) return line;
+    const eps = [...new Set(group.episodes)].sort((a, b) => a - b);
+    const pad = (n) => String(n).padStart(2, '0');
+    const range = eps.length === 1 ? `E${pad(eps[0])}` : `E${pad(eps[0])}–E${pad(eps[eps.length - 1])}`;
+    return `${group.title} — Season ${group.season}, ${eps.length} episode${eps.length === 1 ? '' : 's'} (${range})`;
+  });
+  return { lines: out, seasons: bySeason.size, films };
+}
+
+/**
+ * Episodes of a season that is still arriving (a Telegram season download has
+ * episodes queued, or sibling episodes are still being packaged) wait so the
+ * season goes out as one email. Returns the ids to keep holding.
+ */
+async function episodesStillArriving(dueItems, awaiting, byId) {
+  const hold = new Set();
+  const seasonsDue = new Map();
+  for (const item of dueItems) {
+    const ep = parseEpisode(item.name);
+    if (ep) seasonsDue.set(`${ep.key}:${ep.season}`, ep);
+  }
+  if (!seasonsDue.size) return hold;
+
+  let pendingJobs = [];
+  try {
+    const { jobs } = await telegramBot.handleGetJobs();
+    pendingJobs = (jobs || []).filter((j) => j.mediaType === 'webseries'
+      && !['completed', 'failed', 'cancelled'].includes(j.state));
+  } catch { /* bot not configured: only the packaging check applies */ }
+
+  const unfinished = new Set();
+  for (const [key, ep] of seasonsDue) {
+    const queued = pendingJobs.some((j) => seriesKey(j.title) === ep.key && Number(j.season) === ep.season);
+    const packaging = Object.keys(awaiting).some((id) => {
+      const sibling = byId.get(id);
+      const sep = sibling ? parseEpisode(sibling.name) : null;
+      return sep && `${sep.key}:${sep.season}` === key && !dueItems.some((d) => d.id === id);
+    });
+    const settling = Date.now() - (seasonLastArrival.get(key) || 0) < SEASON_EMAIL_GRACE_MS;
+    if (queued || packaging || settling) unfinished.add(key);
+  }
+  for (const item of dueItems) {
+    const ep = parseEpisode(item.name);
+    if (ep && unfinished.has(`${ep.key}:${ep.season}`)) hold.add(item.id);
+  }
+  return hold;
+}
+
+/** Longest a new film waits for its stream package before the email goes out anyway. */
+const MOVIE_EMAIL_MAX_WAIT_MS = 12 * 60 * 60 * 1000;
+/** A season copied in by hand lands one file at a time; wait this long after the last one. */
+const SEASON_EMAIL_GRACE_MS = 10 * 60 * 1000;
+const seasonLastArrival = new Map(); // "show-key:season" -> ms when its newest episode appeared
+let movieNotifyRunning = null;
+
+/** Runs the check, never two at once (the watcher, Telegram and the package queue all call it). */
+function checkNewMoviesAndNotify() {
+  if (!movieNotifyRunning) {
+    movieNotifyRunning = checkNewMoviesAndNotifyOnce().finally(() => { movieNotifyRunning = null; });
+  }
+  return movieNotifyRunning;
+}
+
+async function checkNewMoviesAndNotifyOnce() {
   try {
     const settings = await getSettings();
     const folder = settings.sharedFolder;
@@ -1870,6 +2082,10 @@ async function checkNewMoviesAndNotify() {
     const survivingKnown = (known.ids || []).filter((id) => currentSet.has(id));
     const knownSet = new Set(survivingKnown);
     const fresh = completeMovies.filter((item) => !knownSet.has(item.id));
+    for (const item of fresh) {
+      const ep = parseEpisode(item.name);
+      if (ep) seasonLastArrival.set(`${ep.key}:${ep.season}`, Date.now());
+    }
     const removed = (known.ids || []).length - survivingKnown.length;
     if (removed > 0) {
       console.log(`Pruned ${removed} deleted movie(s) from known-movies.json`);
@@ -1891,24 +2107,65 @@ async function checkNewMoviesAndNotify() {
     }
     for (const item of fresh) autoSubtitle(item).catch(() => {});
 
-    if (!fresh.length) {
-      await saveKnownMovies({ ids: currentIds, seeded: true });
-      return;
-    }
-
+    // The email goes out when the film can actually be streamed: a video waits until its
+    // stream package is built (Play is gated on that too), so nobody taps the link and
+    // lands on "Coming soon". Anything that is not packaged is announced right away.
     const notify = settings.notifyEmail || {};
+    const awaiting = { ...(known.awaitingEmail || {}) };
+    const byId = new Map(completeMovies.map((item) => [item.id, item]));
+    const freshIds = new Set(fresh.map((item) => item.id));
+    const due = [];
     if (!notify.enabled) {
-      console.log(`Detected ${fresh.length} new movie(s); email notify is disabled in settings.`);
-      await saveKnownMovies({ ids: currentIds, seeded: true });
-      return;
+      if (fresh.length) console.log(`Detected ${fresh.length} new movie(s); email notify is disabled in settings.`);
+      for (const id of Object.keys(awaiting)) delete awaiting[id];
+    } else {
+      for (const item of fresh) {
+        const packaged = packagePipeline && String(item.mime || '').startsWith('video/');
+        if (packaged) awaiting[item.id] = Date.now();
+        else due.push(item);
+      }
+      const heldSince = {}; // when each now-due episode first started waiting
+      for (const [id, since] of Object.entries(awaiting)) {
+        const item = byId.get(id);
+        if (!item) { delete awaiting[id]; continue; }   // deleted before it was ready
+        if (freshIds.has(id)) continue;                   // just queued; look again next pass
+        const status = packagePipeline?.getStatus(id)?.status;
+        const encoding = status === 'pending' || status === 'processing';
+        // Ready, or failed (it still plays through the live transcode) — or stuck for half a day.
+        if (!encoding || Date.now() - Number(since) > MOVIE_EMAIL_MAX_WAIT_MS) {
+          due.push(item);
+          heldSince[id] = Number(since) || Date.now();
+          delete awaiting[id];
+        }
+      }
+      // One email per season: hold finished episodes while the rest of the season
+      // is still downloading or packaging (capped by MOVIE_EMAIL_MAX_WAIT_MS).
+      const hold = await episodesStillArriving(due, awaiting, byId);
+      for (let i = due.length - 1; i >= 0; i--) {
+        const item = due[i];
+        if (!hold.has(item.id)) continue;
+        const since = heldSince[item.id] || Date.now();
+        if (Date.now() - since > MOVIE_EMAIL_MAX_WAIT_MS) continue;
+        awaiting[item.id] = since;
+        due.splice(i, 1);
+      }
+      if (hold.size) console.log(`${hold.size} episode(s) held for a single season email.`);
+      if (Object.keys(awaiting).length && fresh.length) {
+        console.log(`${Object.keys(awaiting).length} new movie(s) will be emailed once their stream is ready.`);
+      }
     }
 
+    if (!due.length) {
+      await saveKnownMovies({ ids: currentIds, seeded: true, awaitingEmail: awaiting });
+      return;
+    }
     try {
-      await sendMovieEmails(notify, fresh);
-      await saveKnownMovies({ ids: currentIds, seeded: true });
+      await sendMovieEmails(notify, due);
+      await saveKnownMovies({ ids: currentIds, seeded: true, awaitingEmail: awaiting });
     } catch (error) {
-      // Keep deleted IDs pruned, but leave brand-new IDs unknown so email can retry.
-      await saveKnownMovies({ ids: survivingKnown, seeded: true });
+      // Try these again on the next pass.
+      for (const item of due) awaiting[item.id] = awaiting[item.id] || Date.now();
+      await saveKnownMovies({ ids: currentIds, seeded: true, awaitingEmail: awaiting });
       throw error;
     }
   } catch (error) {
@@ -1930,15 +2187,26 @@ function cleanTitle(value) {
     .trim();
 }
 
+// "The Beast English (2026)" — a language word the uploader (or a Telegram job title)
+// tacked onto the title makes TMDB miss the film, leaving a frame-grab poster.
+const TRAILING_LANG_RE = /(?:\s+(?:english|eng|telugu|tamil|hindi|kannada|malayalam|bengali|marathi|punjabi|korean|japanese|dubbed|dual audio|multi audio))+$/i;
+function stripTrailingLanguage(title) {
+  const t = String(title || '');
+  const stripped = t.replace(TRAILING_LANG_RE, '').trim();
+  // Keep real titles that end in a language ("The English", "Hindi Medium" is fine anyway).
+  if (stripped.length < 2 || /^(the|a|an)$/i.test(stripped)) return t;
+  return stripped;
+}
+
 /** Release-style movie names → { title, year }. Phone/camera clips return null. */
 function parseMovieName(filename) {
-  const base = path.basename(String(filename || ''), path.extname(filename));
+  const base = stripUploaderTags(path.basename(String(filename || ''), path.extname(filename)));
   if (!base) return null;
   if (/^(VID_|IMG_|DSC_|MOV_|PXL_|RV_|Trim_|Screen[_-]?Recording|WhatsApp|Record_|YTDown)/i.test(base)) return null;
 
   let match = base.match(/^(.*?)[\s._-]*\((\d{4})\)/);
   if (match && cleanTitle(match[1]).length >= 2) {
-    return { title: cleanTitle(match[1]), year: Number(match[2]) };
+    return { title: stripTrailingLanguage(cleanTitle(match[1])), year: Number(match[2]) };
   }
 
   match = base.match(/^(.*?)[.\s_-](19\d{2}|20\d{2})(?=[.\s_-]|$)/);
@@ -1946,7 +2214,7 @@ function parseMovieName(filename) {
     const releaseHints = /[.\s_-](720p|1080p|1440p|2160p|4k|480p|bluray|blu-ray|bdrip|webrip|web-dl|webdl|hdtv|hdrip|dvdrip|x264|x265|h\.?264|h\.?265|hevc|hdr10|hdr|dv|remux|proper|repack|extended|directors?\.?cut|imax|atmos|dts|aac|10bit|web-rip|nf\.|amzn|dsnp)/i;
     const dotted = base.includes('.') && /[.\s_-](19\d{2}|20\d{2})[.\s_-]/.test(base);
     if (releaseHints.test(base) || dotted) {
-      return { title: cleanTitle(match[1]), year: Number(match[2]) };
+      return { title: stripTrailingLanguage(cleanTitle(match[1])), year: Number(match[2]) };
     }
   }
 
@@ -2246,6 +2514,35 @@ async function extractEmbeddedCover(source, dest) {
   }
 }
 
+// ---- Explore page: read-only TMDB proxy -------------------------------------
+const EXPLORE_TMDB_PATH = /^(?:trending\/(?:movie|tv)\/(?:day|week)|(?:movie|tv)\/(?:popular|top_rated|now_playing|on_the_air)|(?:movie|tv)\/\d+|tv\/\d+\/season\/\d+|search\/multi|discover\/(?:movie|tv))$/;
+const EXPLORE_TMDB_PARAMS = ['query', 'page', 'with_genres', 'with_original_language', 'sort_by', 'append_to_response', 'vote_count.gte',
+  'primary_release_date.gte', 'primary_release_date.lte', 'first_air_date.gte', 'first_air_date.lte'];
+const EXPLORE_TMDB_TTL_MS = 15 * 60 * 1000;
+const exploreTmdbCache = new Map(); // upstream URL (without key) -> { at, body }
+
+async function exploreTmdb(res, url) {
+  const tmdbPath = String(url.searchParams.get('path') || '');
+  if (!EXPLORE_TMDB_PATH.test(tmdbPath)) return send(res, 400, { error: 'Unsupported TMDB path.' });
+  const key = await getTmdbKey();
+  if (!key) return send(res, 503, { error: 'No TMDB key configured.' });
+  const upstream = new URL(`https://api.themoviedb.org/3/${tmdbPath}`);
+  for (const name of EXPLORE_TMDB_PARAMS) {
+    const value = url.searchParams.get(name);
+    if (value) upstream.searchParams.set(name, value.slice(0, 200));
+  }
+  const cacheKey = upstream.toString();
+  const hit = exploreTmdbCache.get(cacheKey);
+  if (hit && Date.now() - hit.at < EXPLORE_TMDB_TTL_MS) return send(res, 200, hit.body);
+  upstream.searchParams.set('api_key', key);
+  const tmdbRes = await fetch(upstream, { signal: AbortSignal.timeout(12000) });
+  const body = await tmdbRes.text();
+  if (!tmdbRes.ok) return send(res, tmdbRes.status === 404 ? 404 : 502, { error: 'TMDB request failed.' });
+  if (exploreTmdbCache.size >= 400) exploreTmdbCache.delete(exploreTmdbCache.keys().next().value);
+  exploreTmdbCache.set(cacheKey, { at: Date.now(), body });
+  return send(res, 200, body);
+}
+
 async function getTmdbKey() {
   if (TMDB_API_KEY) return TMDB_API_KEY;
   try {
@@ -2353,7 +2650,7 @@ async function trySeriesPoster(episode, source, dest) {
   let have = false;
   try { await fsp.access(shared); have = true; } catch { /* fetch */ }
   if (!have) {
-    const buffer = await seriesStore.poster(episode.key, episode.title);
+    const buffer = await seriesStore.poster(episode.key, episode.title, episode.year);
     if (buffer) {
       await fsp.writeFile(shared, buffer);
       have = true;
@@ -2419,8 +2716,13 @@ async function generateThumb(item) {
   try { await fsp.access(source); } catch { return null; }
 
   // Already have a real movie poster (skip release-group embeds if TMDB can replace them).
+  let upgradeEmbedded = false;
   if (meta?.style === 'poster') {
-    const upgradeEmbedded = meta.source === 'embedded' && !meta.tmdbTried && Boolean(await getTmdbKey());
+    // An embedded cover found while TMDB missed under an older parse of the name
+    // ("The Beast English") gets one more TMDB try with the cleaned title.
+    const parsedTitle = movie ? (parseMovieName(item.name)?.title || null) : null;
+    const staleParse = Boolean(parsedTitle && meta.title && meta.title !== parsedTitle);
+    upgradeEmbedded = meta.source === 'embedded' && (!meta.tmdbTried || staleParse) && Boolean(await getTmdbKey());
     if (!upgradeEmbedded) {
       try { await fsp.access(dest); return dest; } catch { /* regenerate */ }
     }
@@ -2428,8 +2730,14 @@ async function generateThumb(item) {
 
   // Movie: try poster sources once (retry TMDB later if a key appears).
   const tmdbKey = await getTmdbKey();
-  const shouldTryPoster = movie && meta?.style !== 'poster' && (
-    !meta?.posterAttempted || (Boolean(tmdbKey) && !meta?.tmdbTried)
+  // A poster search that missed under an older parse of the name (channel tags like
+  // "@TG_Movies4u_" in the title) gets one more go with the cleaned title.
+  const triedTitle = movie ? (parseMovieName(item.name)?.title || null) : null;
+  const staleTitle = Boolean(meta?.posterAttempted && triedTitle) && (meta.triedTitle !== undefined
+    ? meta.triedTitle !== triedTitle
+    : hasUploaderTag(item.name));
+  const shouldTryPoster = movie && (upgradeEmbedded || meta?.style !== 'poster') && (
+    !meta?.posterAttempted || (Boolean(tmdbKey) && !meta?.tmdbTried) || staleTitle
   );
 
   if (shouldTryPoster) {
@@ -2443,13 +2751,13 @@ async function generateThumb(item) {
     try { await fsp.access(dest); keptFrame = true; } catch { /* none */ }
     if (!keptFrame) {
       if (await generateFrameThumb(source, dest)) {
-        await writeThumbMeta(item.id, { style: 'frame', source: 'ffmpeg', posterAttempted: true, tmdbTried: Boolean(tmdbKey) });
+        await writeThumbMeta(item.id, { style: 'frame', source: 'ffmpeg', posterAttempted: true, tmdbTried: Boolean(tmdbKey), triedTitle });
         return dest;
       }
-      await writeThumbMeta(item.id, { style: 'frame', source: 'none', posterAttempted: true, tmdbTried: Boolean(tmdbKey) });
+      await writeThumbMeta(item.id, { style: 'frame', source: 'none', posterAttempted: true, tmdbTried: Boolean(tmdbKey), triedTitle });
       return null;
     }
-    await writeThumbMeta(item.id, { style: 'frame', source: 'ffmpeg', posterAttempted: true, tmdbTried: Boolean(tmdbKey) });
+    await writeThumbMeta(item.id, { style: 'frame', source: 'ffmpeg', posterAttempted: true, tmdbTried: Boolean(tmdbKey), triedTitle });
     return dest;
   }
 
@@ -2606,13 +2914,17 @@ function warmFreshMetadata(list) {
           .map((it) => (it.mime?.startsWith('video/') ? parseEpisode(it.name) : null))
           .filter((ep) => ep && ep.key === episode.key)
           .map((ep) => ep.season))];
-        seriesStore.info(episode.key, episode.title, seasons).catch(() => {});
+        seriesStore.info(episode.key, episode.title, seasons, { year: episode.year }).catch(() => {});
         continue;
       }
       const film = await metadataStore.peek(item.id).catch(() => null);
-      if (film ? !(film.status === 'ok' && film.trailer === undefined) : !isNew) continue;
+      const parsedName = parseMovieName(item.name);
+      // A miss looked up under an older, worse parse (e.g. "@TG Movies4u Premam") retries.
+      const reparsed = film && film.status !== 'ok' && parsedName?.title
+        && String(film.query?.title || '').toLowerCase() !== parsedName.title.toLowerCase();
+      if (!reparsed && (film ? !(film.status === 'ok' && film.trailer === undefined) : !isNew)) continue;
       started++;
-      metadataStore.get(item, parseMovieName(item.name)).catch(() => {});
+      metadataStore.get(item, parsedName).catch(() => {});
     }
   })().catch(() => {});
 }
@@ -2673,8 +2985,8 @@ function seekSpriteDir(id) {
   return path.join(SEEK_PREVIEWS, id);
 }
 
-function seekSpriteSheetPath(id) {
-  return path.join(seekSpriteDir(id), 'sheet.jpg');
+function seekSpriteSheetPath(id, n) {
+  return path.join(seekSpriteDir(id), `sheet-${n}.jpg`);
 }
 
 function seekSpriteMetaPath(id) {
@@ -2694,17 +3006,24 @@ async function writeSeekSpriteMeta(id, meta) {
   await fsp.writeFile(seekSpriteMetaPath(id), JSON.stringify(meta, null, 2) + '\n');
 }
 
+function isCurrentSeekSprite(meta) {
+  return meta?.version === SEEK_SPRITE_VERSION;
+}
+
+function seekSpriteComplete(meta) {
+  return isCurrentSeekSprite(meta) && meta.sheetsReady >= meta.sheets;
+}
+
+/** Sheets are published one by one, so scrubbing improves while the rest is built. */
 function publicSeekSpriteMeta(meta, id) {
-  if (!meta?.ready) {
-    return {
-      ready: false,
-      generating: Boolean(meta?.generating || seekSpriteJobs.has(id)),
-      error: meta?.error || null,
-    };
+  const generating = Boolean(seekSpriteJobs.has(id) || (meta?.generating && !meta?.error));
+  if (!isCurrentSeekSprite(meta) || !(meta.sheetsReady > 0)) {
+    return { ready: false, generating, error: meta?.error || null };
   }
   return {
     ready: true,
-    generating: false,
+    complete: seekSpriteComplete(meta),
+    generating: generating && !seekSpriteComplete(meta),
     interval: meta.interval,
     columns: meta.columns,
     rows: meta.rows,
@@ -2712,7 +3031,115 @@ function publicSeekSpriteMeta(meta, id) {
     tileHeight: meta.tileHeight,
     count: meta.count,
     duration: meta.duration,
-    url: `/seek-preview/${id}/sheet.jpg`,
+    sheets: Array.from({ length: meta.sheetsReady }, (_, n) => `/seek-preview/${id}/sheet-${n}.jpg?v=${meta.stamp}`),
+  };
+}
+
+function runFfmpegStderr(args, timeoutMs = 120000) {
+  return new Promise((resolve, reject) => {
+    execFile(FFMPEG, args, { windowsHide: true, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 }, (error, _stdout, stderr) => {
+      if (error) {
+        error.stderr = stderr;
+        reject(error);
+      } else resolve(String(stderr || ''));
+    });
+  });
+}
+
+/**
+ * Shrink first (square pixels, 640 wide) so the HDR tonemap and crop detection
+ * only ever touch a small frame, then bring HDR down to SDR like the stream does.
+ */
+function seekBaseFilter(video) {
+  const filters = [
+    `scale=${SEEK_DETECT_W}:trunc(${SEEK_DETECT_W}*ih/(iw*sar)/2)*2`,
+    'setsar=1',
+  ];
+  if (isHdrVideo(video)) {
+    filters.push(
+      'zscale=t=linear:npl=100',
+      'format=gbrpf32le',
+      'zscale=p=bt709',
+      'tonemap=tonemap=hable',
+      'zscale=t=bt709:m=bt709:r=tv',
+    );
+  }
+  filters.push('format=yuv420p');
+  return filters.join(',');
+}
+
+/**
+ * Most rips carry the film's letterbox inside a 16:9 frame. Netflix/YouTube previews
+ * show only the picture, so find the bars once from a handful of frames across the
+ * film and crop them off every tile. Dark samples under-report, so take the union.
+ */
+async function detectSeekCrop(source, duration, base) {
+  const fracs = [0.12, 0.24, 0.36, 0.48, 0.6, 0.72, 0.84];
+  let x1 = Infinity; let y1 = Infinity; let x2 = -Infinity; let y2 = -Infinity;
+  for (const f of fracs) {
+    try {
+      const log = await runFfmpegStderr([
+        '-ss', String(Math.floor(duration * f)), '-i', source,
+        '-an', '-sn', '-frames:v', '4',
+        '-vf', `${base},cropdetect=limit=24:round=2:reset=0`,
+        '-f', 'null', '-',
+      ], 60000);
+      const hits = [...log.matchAll(/crop=(\d+):(\d+):(\d+):(\d+)/g)];
+      const last = hits[hits.length - 1];
+      if (!last) continue;
+      const [w, h, x, y] = last.slice(1).map(Number);
+      if (w < 64 || h < 36) continue; // an all-black frame
+      x1 = Math.min(x1, x); y1 = Math.min(y1, y);
+      x2 = Math.max(x2, x + w); y2 = Math.max(y2, y + h);
+    } catch { /* skip this sample */ }
+  }
+  if (!Number.isFinite(x1)) return null;
+  const w = (x2 - x1) & ~1;
+  const h = (y2 - y1) & ~1;
+  return { w, h, x: x1 & ~1, y: y1 & ~1 };
+}
+
+async function planSeekSprite(item, source, sourceStat) {
+  const tracks = await probeMediaTracks(source);
+  const duration = Number(tracks.duration) || 0;
+  if (!(duration > 1)) return null;
+
+  const base = seekBaseFilter(tracks.video);
+  const crop = await detectSeekCrop(source, duration, base);
+  let aspect = (tracks.video?.width && tracks.video?.height)
+    ? tracks.video.width / tracks.video.height
+    : 16 / 9;
+  if (crop) aspect = crop.w / crop.h;
+  // Between 4:3 and 2.76:1; anything outside that is a detection miss.
+  aspect = Math.min(2.76, Math.max(4 / 3, aspect));
+  const tileW = SEEK_SPRITE_TILE_W;
+  const tileH = Math.round(tileW / aspect / 2) * 2;
+  const vf = [
+    base,
+    ...(crop ? [`crop=${crop.w}:${crop.h}:${crop.x}:${crop.y}`] : []),
+    `scale=${tileW}:${tileH}:flags=lanczos`,
+    'setsar=1',
+  ].join(',');
+
+  const interval = Math.max(SEEK_SPRITE_MIN_INTERVAL, Math.ceil(duration / SEEK_SPRITE_MAX_TILES));
+  const count = Math.max(1, Math.ceil(duration / interval));
+  const perSheet = SEEK_SPRITE_COLS * SEEK_SPRITE_ROWS;
+  return {
+    version: SEEK_SPRITE_VERSION,
+    ready: false,
+    generating: true,
+    interval,
+    columns: SEEK_SPRITE_COLS,
+    rows: SEEK_SPRITE_ROWS,
+    tileWidth: tileW,
+    tileHeight: tileH,
+    count,
+    sheets: Math.ceil(count / perSheet),
+    sheetsReady: 0,
+    duration,
+    vf,
+    sourceMtime: sourceStat.mtimeMs,
+    stamp: Date.now().toString(36),
   };
 }
 
@@ -2724,125 +3151,92 @@ async function generateSeekSprite(item) {
   let sourceStat;
   try { sourceStat = await fsp.stat(source); } catch { return null; }
 
-  const existing = await readSeekSpriteMeta(item.id);
-  const sheet = seekSpriteSheetPath(item.id);
-  if (existing?.ready && existing.sourceMtime === sourceStat.mtimeMs) {
-    try {
-      await fsp.access(sheet);
-      return existing;
-    } catch { /* regenerate */ }
-  }
-
-  const tracks = await probeMediaTracks(source);
-  const duration = Number(tracks.duration) || 0;
-  if (!(duration > 1)) {
-    const failed = { ready: false, generating: false, error: 'Unknown duration.' };
-    await writeSeekSpriteMeta(item.id, failed);
-    return failed;
-  }
-
-  const interval = Math.max(
-    SEEK_SPRITE_MIN_INTERVAL,
-    Math.ceil(duration / SEEK_SPRITE_TARGET),
-  );
-  const count = Math.max(1, Math.ceil(duration / interval));
-  const columns = SEEK_SPRITE_COLS;
-  const rows = Math.max(1, Math.ceil(count / columns));
-  const tileW = SEEK_SPRITE_TILE_W;
-  const tileH = SEEK_SPRITE_TILE_H;
   const dir = seekSpriteDir(item.id);
   const framesDir = path.join(dir, 'frames');
+  let meta = await readSeekSpriteMeta(item.id);
+  const resumable = isCurrentSeekSprite(meta) && meta.sourceMtime === sourceStat.mtimeMs && meta.vf;
+  if (resumable && seekSpriteComplete(meta)) return meta;
 
+  if (!resumable) {
+    // Older 160x90 single-sheet build, or the file changed: start clean.
+    await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+    meta = await planSeekSprite(item, source, sourceStat);
+    if (!meta) {
+      const failed = { version: SEEK_SPRITE_VERSION, ready: false, generating: false, error: 'Unknown duration.' };
+      await writeSeekSpriteMeta(item.id, failed);
+      return failed;
+    }
+  }
+  meta.generating = true;
+  delete meta.error;
+  await writeSeekSpriteMeta(item.id, meta);
   await fsp.mkdir(framesDir, { recursive: true });
-  await writeSeekSpriteMeta(item.id, {
-    ready: false,
-    generating: true,
-    interval,
-    columns,
-    rows,
-    tileWidth: tileW,
-    tileHeight: tileH,
-    count,
-    duration,
-    sourceMtime: sourceStat.mtimeMs,
-  });
 
-  const scaleVf = [
-    `scale=${tileW}:${tileH}:force_original_aspect_ratio=decrease`,
-    `pad=${tileW}:${tileH}:(ow-iw)/2:(oh-ih)/2`,
-    'setsar=1',
-  ].join(',');
+  const { interval, count, columns, rows, duration, vf } = meta;
+  const perSheet = columns * rows;
 
-  // Keyframe seeks (-ss before -i) — orders of magnitude faster than decoding the whole film.
+  // One accurate seek per tile (-ss before -i); far cheaper than decoding the whole film.
   const extractOne = async (i) => {
-    const t = Math.min(Math.max(0, duration - 0.25), i * interval);
+    const t = Math.min(Math.max(0, duration - 0.5), i * interval + interval / 2);
     const framePath = path.join(framesDir, `f${String(i).padStart(4, '0')}.jpg`);
     try {
       await fsp.access(framePath);
-      return framePath;
+      return;
     } catch { /* generate */ }
-    await runFfmpeg([
-      '-y',
-      '-ss', String(t),
-      '-i', source,
-      '-an', '-sn',
-      '-frames:v', '1',
-      '-vf', scaleVf,
-      '-q:v', '5',
-      framePath,
-    ], 90000);
-    await fsp.access(framePath);
-    return framePath;
+    try {
+      await runFfmpeg(['-y', '-ss', String(t), '-i', source, '-an', '-sn', '-frames:v', '1', '-vf', vf, '-q:v', '4', framePath], 90000);
+      await fsp.access(framePath);
+    } catch {
+      // A failed seek leaves a gap; a black tile keeps the grid aligned.
+      await runFfmpeg(['-y', '-f', 'lavfi', '-i', `color=c=black:s=${meta.tileWidth}x${meta.tileHeight}`, '-frames:v', '1', framePath], 30000);
+    }
   };
 
   try {
-    let next = 0;
-    const workers = Array.from({ length: Math.min(SEEK_FRAME_CONCURRENCY, count) }, async () => {
-      while (next < count) {
-        const i = next;
-        next += 1;
-        await extractOne(i);
+    for (let n = meta.sheetsReady; n < meta.sheets; n += 1) {
+      const start = n * perSheet;
+      const end = Math.min(count, start + perSheet);
+      let next = start;
+      const workers = Array.from({ length: Math.min(SEEK_FRAME_CONCURRENCY, end - start) }, async () => {
+        while (next < end) {
+          const i = next;
+          next += 1;
+          await extractOne(i);
+        }
+      });
+      await Promise.all(workers);
+
+      const sheetRows = Math.ceil((end - start) / columns);
+      await runFfmpeg([
+        '-y',
+        '-framerate', '1',
+        '-start_number', String(start),
+        '-i', path.join(framesDir, 'f%04d.jpg'),
+        '-frames:v', '1',
+        '-vf', `tile=${columns}x${sheetRows}:padding=0:margin=0`,
+        '-q:v', '4',
+        seekSpriteSheetPath(item.id, n),
+      ], 180000);
+      await fsp.access(seekSpriteSheetPath(item.id, n));
+
+      meta.sheetsReady = n + 1;
+      meta.ready = true;
+      await writeSeekSpriteMeta(item.id, meta);
+      for (let i = start; i < end; i += 1) {
+        fsp.rm(path.join(framesDir, `f${String(i).padStart(4, '0')}.jpg`), { force: true }).catch(() => {});
       }
-    });
-    await Promise.all(workers);
+    }
 
-    await runFfmpeg([
-      '-y',
-      '-framerate', '1',
-      '-i', path.join(framesDir, 'f%04d.jpg'),
-      '-vf', `tile=${columns}x${rows}:padding=0:margin=0`,
-      '-frames:v', '1',
-      '-q:v', '5',
-      sheet,
-    ], 180000);
-    await fsp.access(sheet);
-
-    // Frames are only needed to build the sheet.
     try { await fsp.rm(framesDir, { recursive: true, force: true }); } catch { /* ignore */ }
-
-    const meta = {
-      ready: true,
-      generating: false,
-      interval,
-      columns,
-      rows,
-      tileWidth: tileW,
-      tileHeight: tileH,
-      count,
-      duration,
-      sourceMtime: sourceStat.mtimeMs,
-      createdAt: new Date().toISOString(),
-    };
+    meta.generating = false;
+    meta.createdAt = new Date().toISOString();
     await writeSeekSpriteMeta(item.id, meta);
     return meta;
   } catch (err) {
-    const failed = {
-      ready: false,
-      generating: false,
-      error: err?.message || 'Sprite generation failed.',
-    };
-    await writeSeekSpriteMeta(item.id, failed).catch(() => {});
-    return failed;
+    meta.generating = false;
+    meta.error = err?.message || 'Sprite generation failed.';
+    await writeSeekSpriteMeta(item.id, meta).catch(() => {});
+    return meta;
   }
 }
 
@@ -2859,19 +3253,22 @@ function seekFrameBucket(t) {
   return Math.floor(sec / SEEK_FRAME_INTERVAL) * SEEK_FRAME_INTERVAL;
 }
 
-function seekFramePath(id, bucket) {
-  return path.join(SEEK_PREVIEWS, id, 'live', `${bucket}.jpg`);
+function seekFramePath(id, bucket, stamp) {
+  return path.join(SEEK_PREVIEWS, id, 'live', `${stamp || 'raw'}-${bucket}.jpg`);
 }
 
+/** Exact frame for the spot under the cursor, used until that part of the storyboard exists. */
 async function ensureSeekPreviewFrame(item, t) {
   if (!item?.mime?.startsWith('video/')) return null;
   if (!(await hasFfmpeg())) return null;
   const bucket = seekFrameBucket(t);
-  const key = `${item.id}:f:${bucket}`;
+  const meta = await readSeekSpriteMeta(item.id);
+  const planned = isCurrentSeekSprite(meta) && meta.vf ? meta : null;
+  const key = `${item.id}:f:${planned?.stamp || 'raw'}:${bucket}`;
   if (seekFrameJobs.has(key)) return seekFrameJobs.get(key);
 
   const job = (async () => {
-    const dest = seekFramePath(item.id, bucket);
+    const dest = seekFramePath(item.id, bucket, planned?.stamp);
     try {
       await fsp.access(dest);
       return dest;
@@ -2881,10 +3278,14 @@ async function ensureSeekPreviewFrame(item, t) {
     try { await fsp.access(source); } catch { return null; }
     await fsp.mkdir(path.dirname(dest), { recursive: true });
 
-    const attempts = [
-      ['-y', '-ss', String(bucket), '-i', source, '-an', '-sn', '-frames:v', '1', '-vf', 'scale=320:-2', '-q:v', '5', dest],
-      ['-y', '-ss', String(Math.max(0, bucket - 1)), '-i', source, '-an', '-sn', '-frames:v', '1', '-vf', 'scale=320:-2', '-q:v', '5', dest],
-    ];
+    let vf = planned?.vf;
+    if (!vf) {
+      const tracks = await probeMediaTracks(source);
+      vf = `${seekBaseFilter(tracks.video)},scale=${SEEK_SPRITE_TILE_W}:-2`;
+    }
+    const attempts = [bucket, Math.max(0, bucket - 1)].map((at) => (
+      ['-y', '-ss', String(at), '-i', source, '-an', '-sn', '-frames:v', '1', '-vf', vf, '-q:v', '4', dest]
+    ));
     for (const args of attempts) {
       try {
         await runFfmpeg(args, 90000);
@@ -2905,41 +3306,29 @@ async function serveSeekPreviewMeta(req, res, id) {
     return send(res, 404, { error: 'Preview not found.' });
   }
 
-  let meta = await readSeekSpriteMeta(id);
-  const sheet = seekSpriteSheetPath(id);
-  if (meta?.ready) {
-    try {
-      await fsp.access(sheet);
-      return send(res, 200, publicSeekSpriteMeta(meta, id));
-    } catch {
-      meta = null;
-    }
+  const meta = await readSeekSpriteMeta(id);
+  // Build once in the background (resuming a half-built one), then scrub from cache.
+  if (!seekSpriteComplete(meta) && !(meta?.error && isCurrentSeekSprite(meta) && !meta.sheetsReady)) {
+    ensureSeekSprite(item).catch(() => {});
   }
-
-  // Kick off background build (same model as Netflix: build once, scrub from cache forever).
-  ensureSeekSprite(item).catch(() => {});
-  meta = await readSeekSpriteMeta(id);
-  return send(res, 200, publicSeekSpriteMeta(meta || { ready: false, generating: true }, id));
+  return send(res, 200, publicSeekSpriteMeta(await readSeekSpriteMeta(id) || meta, id));
 }
 
-async function serveSeekPreviewSheet(req, res, id) {
+async function serveSeekPreviewSheet(req, res, id, n) {
   const item = (await findMediaById(id));
   if (!item || !item.mime?.startsWith('video/')) {
     return send(res, 404, { error: 'Preview not found.' });
   }
 
-  let meta = await readSeekSpriteMeta(id);
-  const sheet = seekSpriteSheetPath(id);
-  if (!meta?.ready) {
-    meta = await ensureSeekSprite(item);
+  const meta = await readSeekSpriteMeta(id);
+  if (!isCurrentSeekSprite(meta) || !(n < meta.sheetsReady)) {
+    return send(res, 404, { error: 'Preview sheet not ready.' });
   }
-  if (!meta?.ready) return send(res, 404, { error: 'Preview sheet not ready.' });
 
-  try { await fsp.access(sheet); } catch {
+  let content;
+  try { content = await fsp.readFile(seekSpriteSheetPath(id, n)); } catch {
     return send(res, 404, { error: 'Preview sheet missing.' });
   }
-
-  const content = await fsp.readFile(sheet);
   res.writeHead(200, {
     'Content-Type': 'image/jpeg',
     'Content-Length': content.length,
@@ -2966,7 +3355,8 @@ async function serveSeekPreviewFrame(req, res, id) {
     'Content-Type': 'image/jpeg',
     'Content-Length': content.length,
     'X-Content-Type-Options': 'nosniff',
-    'Cache-Control': 'public, max-age=604800, immutable',
+    // The frame's crop can change once the storyboard is planned; keep it short-lived.
+    'Cache-Control': 'public, max-age=3600',
   });
   res.end(content);
 }
@@ -3079,6 +3469,8 @@ async function readSmallBody(req, limit) {
   return Buffer.concat(chunks);
 }
 
+const { createChunkUploads, httpError } = require('./lib/chunk-upload');
+const { capMasterForTv } = require('./lib/tv-master');
 const appHandoff = require('./lib/app-handoff').createAppHandoff({
   apps: { cinewave: { scheme: 'cinewave', pkg: 'in.co.nikolatesla.cinewave', name: 'Cinewave' } },
 });
@@ -3126,19 +3518,28 @@ async function upload(req, res, identity) {
     return send(res, 403, { error: 'You do not have access to that folder.' });
   }
 
+  send(res, 201, await addUploadedItem({
+    album, filename: parsed.filename, title: parsed.title, mime: parsed.mime, data: parsed.file.data,
+  }, identity));
+}
+
+/** Store an uploaded file in its folder and register it (thumb, HLS package, subtitles). */
+async function addUploadedItem({ album, filename, title, mime, data, srcPath, size }, identity) {
   const id = crypto.randomUUID();
-  const stored = id + EXTENSIONS[parsed.mime];
+  const stored = id + EXTENSIONS[mime];
   const destDir = album ? path.join(ALBUM_FILES, album.id) : UPLOADS;
   await fsp.mkdir(destDir, { recursive: true });
-  await fsp.writeFile(path.join(destDir, stored), parsed.file.data, { flag: 'wx' });
+  const dest = path.join(destDir, stored);
+  if (srcPath) await fsp.rename(srcPath, dest);
+  else await fsp.writeFile(dest, data, { flag: 'wx' });
 
   const items = await getMedia();
   const item = {
     id,
     stored,
-    name: parsed.title || parsed.filename,
-    mime: parsed.mime,
-    size: parsed.file.data.length,
+    name: title || filename,
+    mime,
+    size: srcPath ? size : data.length,
     createdAt: new Date().toISOString(),
     albumId: album ? album.id : null,
     albumName: album ? album.name : null,
@@ -3150,7 +3551,72 @@ async function upload(req, res, identity) {
     packagePipeline.enqueue(item).catch(() => {});
   }
   autoSubtitle(item).catch(() => {});
-  send(res, 201, await publicMediaItem(item, viewerKey(identity)));
+  return publicMediaItem(item, viewerKey(identity));
+}
+
+// —— Resumable chunked uploads (see lib/chunk-upload.js) ——
+const MAX_CHUNKED_BYTES = Number(process.env.MAX_CHUNKED_UPLOAD_GB || 20) * 1024 ** 3;
+const UPLOAD_DISK_RESERVE = 5 * 1024 ** 3;
+const chunkUploads = createChunkUploads({
+  dir: path.join(UPLOADS, '.incoming'),
+  maxBytes: MAX_CHUNKED_BYTES,
+  finalize: async (meta, partPath) => {
+    const album = (await getAlbums()).find((a) => a.id === meta.albumId) || null;
+    if (!album) throw httpError(400, 'That folder was not found. Create it again and retry.');
+    return addUploadedItem({
+      album, filename: meta.name, title: '', mime: meta.mime, srcPath: partPath, size: meta.size,
+    }, { email: meta.owner });
+  },
+});
+setInterval(() => chunkUploads.sweep().catch(() => {}), 60 * 60 * 1000).unref();
+
+async function handleChunkUpload(req, res, url, identity) {
+  const owner = requesterKey(identity);
+  const parts = url.pathname.split('/').filter(Boolean); // api uploads [id] [action]
+  const id = parts[2] || '';
+  const action = parts[3] || '';
+  try {
+    if (req.method === 'POST' && !id) {
+      const body = JSON.parse((await readSmallBody(req, 64 * 1024)).toString('utf8') || '{}');
+      const filename = path.basename(String(body.name || 'upload')).slice(0, 200) || 'upload';
+      const mime = resolveMime(filename, String(body.type || 'application/octet-stream'));
+      if (!ACCEPTED.has(mime) || !EXTENSIONS[mime]) {
+        return send(res, 415, { error: 'This file type is not allowed. Photos, videos, audio, and PDF from phones are supported.' });
+      }
+      const albumId = String(body.albumId || '').trim();
+      if (!albumId) return send(res, 400, { error: 'Choose or create a folder before uploading.' });
+      const album = (await getAlbums()).find((a) => a.id === albumId) || null;
+      if (!album) return send(res, 400, { error: 'That folder was not found. Create it again and retry.' });
+      if (!albumVisibleTo(album, owner, isAdmin(identity))) {
+        return send(res, 403, { error: 'You do not have access to that folder.' });
+      }
+      try {
+        const st = await fsp.statfs(UPLOADS);
+        if (st.bavail * st.bsize - Number(body.size || 0) < UPLOAD_DISK_RESERVE) {
+          return send(res, 507, { error: 'The server is out of disk space. Ask the admin to free some up.' });
+        }
+      } catch { /* statfs unsupported: let the write fail on its own */ }
+      const fingerprint = String(body.fingerprint || '').slice(0, 300);
+      return send(res, 200, await chunkUploads.init({
+        owner, name: filename, size: Number(body.size), mime, albumId, fingerprint,
+      }));
+    }
+    if (req.method === 'GET' && id && !action) return send(res, 200, await chunkUploads.status(id, owner));
+    if (req.method === 'PUT' && id && !action) {
+      return send(res, 200, await chunkUploads.putChunk(id, owner, url.searchParams.get('offset'), req));
+    }
+    if (req.method === 'POST' && id && action === 'complete') {
+      return send(res, 201, await chunkUploads.complete(id, owner));
+    }
+    if (req.method === 'DELETE' && id && !action) {
+      await chunkUploads.cancel(id, owner);
+      return send(res, 200, { ok: true });
+    }
+    return send(res, 404, { error: 'Not found' });
+  } catch (err) {
+    if (!err.status) console.warn('chunk upload failed:', err.message);
+    return send(res, err.status || 500, { error: err.message || 'Upload failed.', ...(err.extra || {}) });
+  }
 }
 function safeFilename(name) {
   return String(name || 'file').replace(/["\\]/g, '').replace(/[/\\]/g, '_').trim() || 'file';
@@ -3813,6 +4279,7 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']) {
   process.on(signal, () => {
     shutdownHlsSessions();
     presence.closeSync();
+    activity.closeSync();
     process.exit(0);
   });
 }
@@ -3887,8 +4354,27 @@ function friendlyAudioLabel(stream, aIdx, isDefault) {
     const hit = title.match(/\b(English|Hindi|Telugu|Tamil|Kannada|Malayalam|Spanish|French|German|Japanese|Korean|Chinese|Arabic)\b/i);
     base = hit ? hit[1] : (title ? title.split(/[~\-|]/)[0].trim().slice(0, 40) : `Audio ${aIdx + 1}`);
   }
-  if (isDefault) base = `${base} [Original]`;
+  // "[Original]" is decided per film (markOriginalAudio), not by track order: the first
+  // track of a Telugu dub is not the original.
+  void isDefault;
   return layout ? `${base} · ${layout}` : base;
+}
+
+/**
+ * Tag the track in the film's original language (TMDB) as "[Original]". Labels baked
+ * into older probe results / package manifests tagged the first track instead, so any
+ * existing tag is stripped first.
+ */
+async function markOriginalAudio(item, audio) {
+  if (!Array.isArray(audio)) return audio;
+  const original = (await movieLanguageInfo(item).catch(() => null))?.original || '';
+  return audio.map((a) => {
+    let label = String(a.label || '').replace(/ \[Original\]/g, '');
+    if (original && trackLangName(a.language) === original) {
+      label = label.replace(/^(.*?)( · |$)/, '$1 [Original]$2');
+    }
+    return { ...a, label };
+  });
 }
 
 function friendlySubLabel(stream, sIdx) {
@@ -4130,10 +4616,104 @@ const subAligner = createSubAligner({ ffmpegPath: FFMPEG, ffprobePath: FFPROBE }
 const subAlignJobs = new Map();
 let subAlignChain = Promise.resolve();
 
+/** One alignment at a time; a second request for the same track joins the first. */
+function queueSubAlign(key, run) {
+  if (subAlignJobs.has(key)) return subAlignJobs.get(key);
+  const job = subAlignChain.then(run);
+  subAlignChain = job.catch(() => {});
+  subAlignJobs.set(key, job);
+  job.finally(() => subAlignJobs.delete(key)).catch(() => {});
+  return job;
+}
+
+function subAlignInfo(r) {
+  return r.ok ? {
+    applied: Boolean(r.confident),
+    matched: Boolean(r.matched),
+    speed: r.speed,
+    startShiftSec: r.offsetSec,
+    endShiftSec: r.endOffsetSec,
+    cuts: r.jumps,
+    agreement: r.agreement,
+    speechBefore: r.before,
+    speechAfter: r.after,
+  } : { applied: false, reason: r.reason };
+}
+
+/** Copies of a built-in track that players load directly (packaged and live-HLS). */
+function builtinSubtitleCopies(itemId, index) {
+  return [
+    path.join(PACKAGES_DIR, itemId, `sub${index}.vtt`),
+    path.join(HLS_DIR, `${itemId}_subs`, `sub${index}.vtt`),
+  ];
+}
+
+async function fileExists(file) {
+  try { await fsp.access(file); return true; } catch { return false; }
+}
+
+/**
+ * Line a film's own (embedded) subtitle up with its dialogue. The original text is kept
+ * in the subtitle store and always aligned from; a confident result is served from the
+ * store (info URL) and also written over the copies players load by fixed path, so
+ * clients that ignore the URL get the fix too.
+ *   mediaFile: decode this instead of the library file (the package's SSD copy).
+ *   fresh:     the copies were just re-extracted from the film; take the original from them.
+ */
+function alignBuiltinSubtitle(itemId, index, { mediaFile = null, fresh = false } = {}) {
+  const idx = Number(index);
+  return queueSubAlign(`${itemId}:builtin${idx}`, async () => {
+    const item = await findMediaById(itemId);
+    if (!item) return { ok: false, reason: 'Media not found.' };
+    const orig = subtitleStore.builtinOrigPath(itemId, idx);
+    const copies = [];
+    for (const f of builtinSubtitleCopies(itemId, idx)) if (await fileExists(f)) copies.push(f);
+    if (fresh || !(await fileExists(orig))) {
+      await fsp.mkdir(path.dirname(orig), { recursive: true });
+      if (copies.length) {
+        await fsp.copyFile(copies[0], orig);
+      } else {
+        // Never packaged or played: pull the track out of the film itself.
+        const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'cinewave-sub-'));
+        try {
+          await extractSubtitles(mediaFilePath(item), tmpDir, [{ index: idx }]);
+          await fsp.copyFile(path.join(tmpDir, `sub${idx}.vtt`), orig);
+        } catch {
+          return { ok: false, reason: 'Could not read this subtitle from the film.' };
+        } finally {
+          fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+        }
+      }
+    }
+    const vttText = await fsp.readFile(orig, 'utf8');
+    const started = Date.now();
+    const r = await subAligner.align({ mediaFile: mediaFile || mediaFilePath(item), vttText });
+    const info = subAlignInfo(r);
+    const vtt = r.ok && r.confident ? r.vtt : null;
+    const saved = await subtitleStore.saveBuiltinSync(itemId, idx, { vtt, info, reset: fresh });
+    if (vtt) {
+      for (const f of copies) {
+        const tmp = `${f}.${process.pid}.tmp`;
+        try {
+          await fsp.writeFile(tmp, vtt);
+          await fsp.rename(tmp, f);
+        } catch (err) {
+          await fsp.rm(tmp, { force: true }).catch(() => {});
+          console.warn(`Could not update ${f}: ${err.message}`);
+        }
+      }
+    }
+    console.log(`Built-in subtitle ${idx} for ${item.name}: ${info.applied ? 'aligned' : 'kept as is'} ${JSON.stringify(info)} in ${((Date.now() - started) / 1000).toFixed(1)}s`);
+    const track = saved.file
+      ? { index: idx, url: `/subs/${itemId}/${saved.file}?v=${Date.parse(saved.checkedAt) || 0}`, offsetSec: 0, synced: true }
+      : null;
+    return { ok: info.applied, info, track, reason: info.applied ? '' : (info.reason || 'No confident match with the film’s dialogue.') };
+  });
+}
+
 function alignSubtitle(itemId, index) {
   const key = `${itemId}:${index}`;
-  if (subAlignJobs.has(key)) return subAlignJobs.get(key);
-  const job = subAlignChain.then(async () => {
+  return queueSubAlign(key, async () => {
     const item = await findMediaById(itemId);
     if (!item) return { ok: false, reason: 'Media not found.' };
     const entry = (await subtitleStore.listExternal(itemId)).find((t) => t.index === Number(index));
@@ -4143,26 +4723,12 @@ function alignSubtitle(itemId, index) {
     const vttText = await fsp.readFile(file, 'utf8');
     const started = Date.now();
     const r = await subAligner.align({ mediaFile: mediaFilePath(item), vttText });
-    const info = r.ok ? {
-      applied: Boolean(r.confident),
-      matched: Boolean(r.matched),
-      speed: r.speed,
-      startShiftSec: r.offsetSec,
-      endShiftSec: r.endOffsetSec,
-      cuts: r.jumps,
-      agreement: r.agreement,
-      speechBefore: r.before,
-      speechAfter: r.after,
-    } : { applied: false, reason: r.reason };
+    const info = subAlignInfo(r);
     await subtitleStore.saveSync(itemId, index, { vtt: r.ok && r.confident ? r.vtt : null, info });
     console.log(`Subtitle ${index} for ${item.name}: ${info.applied ? 'aligned' : 'kept as is'} ${JSON.stringify(info)} in ${((Date.now() - started) / 1000).toFixed(1)}s`);
     const track = (await subtitleStore.listExternal(itemId)).find((t) => t.index === Number(index));
     return { ok: info.applied, info, track, reason: info.applied ? '' : (info.reason || 'No confident match with the film’s dialogue.') };
   });
-  subAlignChain = job.catch(() => {});
-  subAlignJobs.set(key, job);
-  job.finally(() => subAlignJobs.delete(key)).catch(() => {});
-  return job;
 }
 
 /**
@@ -4177,13 +4743,13 @@ async function autoSubtitle(item) {
   if (!item || !String(item.mime || '').startsWith('video/') || autoSubJobs.has(item.id)) return;
   autoSubJobs.add(item.id);
   try {
-    if (await subtitleStore.wasAutoTried(item.id)) return;
+    if (await subtitleStore.wasAutoTried(item.id, item)) return;
     if ((await subtitleStore.listExternal(item.id)).length) return;
     const tracks = await probeMediaTracks(mediaFilePath(item));
     const builtInEnglish = (tracks.subtitles || []).some((t) => /^(en|eng|english)$/i.test(String(t.language || ''))
       || /english/i.test(String(t.label || '')));
     if (builtInEnglish) {
-      await subtitleStore.markAutoTried(item.id, 'has a built-in English subtitle');
+      await subtitleStore.markAutoTried(item.id, 'has a built-in English subtitle', item);
       return;
     }
     let outcome = 'no matching subtitle found';
@@ -4203,7 +4769,7 @@ async function autoSubtitle(item) {
       }
       await subtitleStore.reject(item.id, track.index);
     }
-    await subtitleStore.markAutoTried(item.id, outcome);
+    await subtitleStore.markAutoTried(item.id, outcome, item);
     console.log(`Auto subtitle for ${item.name}: ${outcome}`);
   } catch (err) {
     console.warn(`Auto subtitle failed for ${item.name}: ${err.message}`);
@@ -4229,6 +4795,26 @@ function mediaLangCodes(item) {
   const names = [languageFromName(item.name), ...audioLangsFor(item)].filter(Boolean);
   return [...new Set(names.map((n) => LANG_NAME_CODES[String(n).toLowerCase()]).filter(Boolean))];
 }
+const ottReleases = createOttReleases({ getTmdbKey });
+
+/** Week of India OTT releases, each marked as in the library or in the download queue. */
+async function ottReleasesWeek(offset) {
+  const week = await ottReleases.week(offset);
+  const inLibrary = new Set();
+  await Promise.all((await allMedia()).map(async (item) => {
+    const meta = await metadataStore.peek(item.id).catch(() => null);
+    if (meta?.status === 'ok' && meta.tmdbId) inLibrary.add(meta.tmdbId);
+  }));
+  const jobs = new Map();
+  for (const job of (await telegramBot.handleGetJobs()).jobs || []) {
+    if (job.tmdbId && job.state !== 'cancelled') jobs.set(job.tmdbId, job.state);
+  }
+  return {
+    ...week,
+    items: week.items.map((it) => ({ ...it, inLibrary: inLibrary.has(it.tmdbId), jobState: jobs.get(it.tmdbId) || '' })),
+  };
+}
+
 const metadataStore = createMetadataStore({
   dir: METADATA_DIR,
   getSettings,
@@ -4247,64 +4833,232 @@ const seriesStore = createSeriesStore({
 // ---- Theatre (shared viewing rooms) ----
 const theatre = createTheatre({ log: (msg) => console.log(msg) });
 
-// ---- Presence + "Show more info" (passkey-gated active-user insights) ----
+// ---- Presence + Activity (who is here, what they watch, on what) ----
 const presence = createPresence({ dataDir: DATA });
+const activity = createActivity({ dataDir: DATA });
 const myList = createMyList({ file: path.join(DATA, 'my-list.json') });
-/** Four-digit code that opens the active-users panel; override with INSIGHTS_PASSKEY. */
-const INSIGHTS_PASSKEY = String(process.env.INSIGHTS_PASSKEY || '7946').trim();
-const INSIGHTS_UNLOCK_TTL_MS = 30 * 60 * 1000;
-const INSIGHTS_MAX_FAILURES = 6;          // per IP, then a cool-off
-const INSIGHTS_FAILURE_WINDOW_MS = 10 * 60 * 1000;
-const insightsFailures = new Map();      // ip -> { count, resetAt }
-const insightsUnlocks = new Map();       // token -> { viewer, exp }
 
-function insightsPasskeyMatches(candidate) {
-  const a = Buffer.from(String(candidate ?? ''), 'utf8');
-  const b = Buffer.from(INSIGHTS_PASSKEY, 'utf8');
-  // Compare same-length buffers so timing never leaks the length either.
-  const pad = Math.max(a.length, b.length);
-  const ap = Buffer.alloc(pad); a.copy(ap);
-  const bp = Buffer.alloc(pad); b.copy(bp);
-  return a.length === b.length && crypto.timingSafeEqual(ap, bp);
+/** Activity is off until the superadmin turns it on in Settings; then admins can open it. */
+async function activityEnabled() {
+  try { return Boolean((await getSettings()).activity?.enabled); } catch { return false; }
+}
+async function canSeeActivity(identity) {
+  return isAdmin(identity) && activityEnabled();
 }
 
-function insightsFailureState(ip) {
-  const now = Date.now();
-  const rec = insightsFailures.get(ip);
-  if (!rec || rec.resetAt <= now) return null;
-  return rec;
-}
-
-function insightsRecordFailure(ip) {
-  const now = Date.now();
-  const rec = insightsFailureState(ip);
-  if (rec) rec.count += 1;
-  else insightsFailures.set(ip, { count: 1, resetAt: now + INSIGHTS_FAILURE_WINDOW_MS });
-  if (insightsFailures.size > 5000) {
-    for (const [k, v] of insightsFailures) if (v.resetAt <= now) insightsFailures.delete(k);
+let cpuSample = null;
+/** Whole-machine CPU busy % since the previous call (os.loadavg is always 0 on Windows). */
+function cpuPercent() {
+  const cpus = os.cpus();
+  let idle = 0;
+  let total = 0;
+  for (const c of cpus) {
+    for (const v of Object.values(c.times)) total += v;
+    idle += c.times.idle;
   }
+  const prev = cpuSample;
+  cpuSample = { idle, total };
+  if (!prev || total <= prev.total) return null;
+  return Math.round((1 - (idle - prev.idle) / (total - prev.total)) * 100);
 }
+cpuPercent(); // first sample, so the first Activity view already has a figure
 
-function insightsIssueUnlock(viewer) {
-  const now = Date.now();
-  for (const [k, v] of insightsUnlocks) if (v.exp <= now) insightsUnlocks.delete(k);
-  const token = crypto.randomBytes(24).toString('base64url');
-  insightsUnlocks.set(token, { viewer, exp: now + INSIGHTS_UNLOCK_TTL_MS });
-  return { token, exp: now + INSIGHTS_UNLOCK_TTL_MS };
-}
 
-/** The unlock is bound to the viewer it was issued to; a copied token is worthless elsewhere. */
-function insightsUnlockValid(req, viewer) {
-  const header = String(req.headers.authorization || '');
-  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
-  if (!token) return false;
-  const rec = insightsUnlocks.get(token);
-  if (!rec) return false;
-  if (rec.exp <= Date.now() || rec.viewer !== viewer) {
-    insightsUnlocks.delete(token);
-    return false;
+/**
+ * Audience metrics for the Activity sheet, following common product-analytics
+ * definitions: DAU / WAU / MAU (distinct people active in the last 1 / 7 / 30 days),
+ * stickiness = average DAU ÷ MAU, week-over-week retention (share of last week's
+ * people who came back this week), an activation funnel (approved → signed up →
+ * visited → watched) and dormant accounts. "People" are presence records whose
+ * login is still authorized; old IP-only records from before email login drop out.
+ */
+async function audienceReport(t, presenceUsers) {
+  const DAY = 86400000;
+  const { dayKey } = require('./lib/presence');
+  const keysBack = (n, from = 0) => {
+    const out = [];
+    for (let i = from; i < from + n; i += 1) out.push(dayKey(t - i * DAY));
+    return out;
+  };
+  // The vault PC keeps a tab open around the clock; it is the server, not an audience member.
+  const people = presenceUsers.filter((u) => presenceRole(u) && (u.email || !isHostClient(u.ip || u.key)));
+  const activeIn = (u, keys) => keys.some((k) => (u.days?.[k] || 0) > 0);
+  const msIn = (u, keys) => keys.reduce((s, k) => s + (u.days?.[k] || 0), 0);
+
+  // How far back presence goes, so averages and "new" counts are not overstated.
+  let earliest = t;
+  for (const u of people) if (u.firstSeen && u.firstSeen < earliest) earliest = u.firstSeen;
+  const trackedDays = Math.max(1, Math.min(30, Math.floor((t - earliest) / DAY) + 1));
+
+  const last1 = keysBack(1);
+  const last7 = keysBack(7);
+  const last30 = keysBack(30);
+  const prev7 = keysBack(7, 7);
+  const dau = people.filter((u) => activeIn(u, last1)).length;
+  const wau = people.filter((u) => activeIn(u, last7)).length;
+  const mau = people.filter((u) => activeIn(u, last30)).length;
+
+  const daily = keysBack(30).reverse().map((k) => ({
+    day: k,
+    active: people.filter((u) => (u.days?.[k] || 0) > 0).length,
+    new: people.filter((u) => u.firstSeen && dayKey(u.firstSeen) === k).length,
+  }));
+  const counted = daily.slice(-trackedDays);
+  const avgDau = counted.reduce((s, d) => s + d.active, 0) / counted.length;
+
+  const prevSet = people.filter((u) => activeIn(u, prev7));
+  const returned = prevSet.filter((u) => activeIn(u, last7)).length;
+
+  // Accounts: approved email logins (admins + guests), and who finished sign-up.
+  const access = getAccessSync();
+  const accounts = new Map();
+  for (const e of access.admins) if (String(e).includes('@')) accounts.set(String(e).toLowerCase(), 'admin');
+  for (const e of access.guests) if (String(e).includes('@') && !accounts.has(String(e).toLowerCase())) accounts.set(String(e).toLowerCase(), 'guest');
+  const passwords = new Set(Object.keys(access.passwords || {}).map((e) => e.toLowerCase()));
+  const byEmail = new Map(people.filter((u) => u.email).map((u) => [String(u.email).toLowerCase(), u]));
+
+  // Watching: engagement keeps each viewer's latest view per title, back to the start.
+  const engagement = await getEngagement();
+  const lastWatch = new Map();
+  const titlesWatched = new Map();
+  for (const rec of Object.values(engagement)) {
+    for (const [who, at] of Object.entries(rec.viewers || {})) {
+      const k = String(who).toLowerCase();
+      const ms = Date.parse(at) || 0;
+      if (ms > (lastWatch.get(k) || 0)) lastWatch.set(k, ms);
+      titlesWatched.set(k, (titlesWatched.get(k) || 0) + 1);
+    }
   }
-  return true;
+  const emails = [...accounts.keys()];
+  const funnel = {
+    approved: emails.length,
+    signedUp: emails.filter((e) => passwords.has(e)).length,
+    visited: emails.filter((e) => byEmail.has(e)).length,
+    watched: emails.filter((e) => lastWatch.has(e)).length,
+    watched30: emails.filter((e) => (lastWatch.get(e) || 0) >= t - 30 * DAY).length,
+  };
+
+  const dormant = emails
+    .map((e) => {
+      const u = byEmail.get(e);
+      return { email: e, role: accounts.get(e), lastSeen: u?.lastSeen || null, signedUp: passwords.has(e), lastWatched: lastWatch.get(e) || null };
+    })
+    .filter((d) => !d.lastSeen || d.lastSeen < t - 30 * DAY)
+    .sort((a, b) => (a.lastSeen || 0) - (b.lastSeen || 0));
+
+  const top = people
+    .map((u) => ({ email: u.email || null, ip: u.email ? null : u.ip, activeMs: msIn(u, last30), days: last30.filter((k) => (u.days?.[k] || 0) > 0).length, titles: titlesWatched.get(String(u.key).toLowerCase()) || 0 }))
+    .filter((u) => u.activeMs > 0)
+    .sort((a, b) => b.days - a.days || b.activeMs - a.activeMs)
+    .slice(0, 8);
+
+  return {
+    trackingSince: earliest,
+    trackedDays,
+    accounts: { total: emails.length, admins: emails.filter((e) => accounts.get(e) === 'admin').length, pending: (access.pending || []).length },
+    dau, wau, mau,
+    avgDau: Math.round(avgDau * 10) / 10,
+    stickiness: mau ? avgDau / mau : 0,
+    newWeek: people.filter((u) => u.firstSeen && u.firstSeen >= t - 7 * DAY).length,
+    newMonth: people.filter((u) => u.firstSeen && u.firstSeen >= t - 30 * DAY).length,
+    retention: { previous: prevSet.length, returned, rate: prevSet.length ? returned / prevSet.length : null },
+    daily,
+    funnel,
+    dormant,
+    top,
+  };
+}
+
+async function activityReport(meKey) {
+  const t = Date.now();
+  const snap = presence.snapshot();
+  const live = activity.snapshot();
+  const stats = activity.stats(t);
+  const raw = new Map((await allMedia()).map((it) => [String(it.id).toLowerCase(), it]));
+  // Only the titles on screen get the full (poster/TMDB) treatment.
+  const wanted = new Set([
+    ...live.streams.map((x) => x.itemId),
+    ...stats.topTitles.map((x) => x.itemId),
+  ]);
+  const details = new Map(snap.users.map((u) => [u.key, activity.viewerDetails(u.key, t)]));
+  for (const d of details.values()) for (const r of d.recent) wanted.add(r.itemId);
+  if (packagePipeline) for (const j of (packagePipeline.listJobs().jobs || [])) if (j.status === 'processing') wanted.add(String(j.id).toLowerCase());
+  const items = new Map();
+  await Promise.all([...wanted].map(async (id) => {
+    const it = raw.get(id);
+    if (!it) return;
+    try { items.set(id, await publicMediaItem(it, meKey)); } catch { items.set(id, it); }
+  }));
+  const titleOf = (id) => {
+    const it = items.get(String(id).toLowerCase()) || raw.get(String(id).toLowerCase());
+    if (!it) return { title: 'Removed title', episode: '', year: null, kind: 'movie' };
+    return {
+      title: it.movieTitle || parseMovieName(it.name)?.title || movieDisplayName(it),
+      episode: it.episodeLabel || '',
+      year: it.year || null,
+      kind: it.series ? 'episode' : 'movie',
+      thumbVersion: it.thumbVersion || '',
+    };
+  };
+  const users = snap.users.map((u) => ({
+    key: u.key,
+    email: u.email,
+    ip: u.ip,
+    me: u.key === meKey,
+    role: presenceRole(u),
+    status: u.status,
+    firstSeen: u.firstSeen,
+    lastSeen: u.lastSeen,
+    lastActive: u.lastActive,
+    runStart: u.runStart,
+    currentRunMs: u.currentRunMs,
+    todayMs: u.todayMs,
+    totalMs: u.totalMs,
+    runs: u.runs,
+    ...(() => {
+      const d = details.get(u.key);
+      return { ...d, recent: d.recent.map((r) => ({ ...r, ...titleOf(r.itemId) })) };
+    })(),
+  }));
+  const streams = live.streams.map((st) => ({ ...st, ...titleOf(st.itemId), key: undefined, me: st.key === meKey }));
+  let pipeline = null;
+  try {
+    const jobs = packagePipeline ? (packagePipeline.listJobs().jobs || []) : [];
+    const encoding = jobs.filter((j) => j.status === 'processing');
+    pipeline = {
+      encoding: encoding.map((j) => ({ name: titleOf(j.id).title || j.name, progress: j.progress })),
+      queued: jobs.filter((j) => j.status === 'pending').length,
+      failed: jobs.filter((j) => j.status === 'failed').length,
+      ready: jobs.filter((j) => j.status === 'ready').length,
+    };
+  } catch { /* pipeline unavailable */ }
+  return {
+    now: snap.now,
+    counts: {
+      active: users.filter((u) => u.status === 'active').length,
+      idle: users.filter((u) => u.status === 'idle').length,
+      total: users.length,
+      streams: streams.filter((s) => s.mode !== 'download').length,
+      downloads: streams.filter((s) => s.mode === 'download').length,
+      transcodes: hlsRunningCount(),
+    },
+    server: {
+      bandwidth: live.bandwidth,
+      cpu: cpuPercent(),
+      memUsed: os.totalmem() - os.freemem(),
+      memTotal: os.totalmem(),
+      rss: process.memoryUsage().rss,
+      uptime: Math.round(process.uptime()),
+      hostUptime: Math.round(os.uptime()),
+      transcodeSlots: HLS_MAX_SESSIONS,
+      disk: await libraryDiskSpace(),
+      pipeline,
+    },
+    streams,
+    stats: { ...stats, topTitles: stats.topTitles.map((x) => ({ ...x, ...titleOf(x.itemId) })) },
+    audience: await audienceReport(t, snap.users).catch((err) => ({ error: err.message })),
+    users: users.map(({ days, ...u }) => u),
+  };
 }
 
 /** Role each presence record would resolve to today (access lists can change after the fact). */
@@ -4390,6 +5144,16 @@ packagePipeline = createPackagePipeline({
   // Background package encodes yield to live viewers: a 2-rung NVENC ladder takes two
   // of the GPU's concurrent encode sessions.
   liveTranscodeCount: () => hlsRunningCount(),
+  // A finished package may be the one a "new movie" email is waiting for.
+  onPackageSettled: () => { checkNewMoviesAndNotify().catch(() => {}); },
+  // Built-in subtitles are lined up with the dialogue before the package goes live, so
+  // nobody loads (and caches for a day) an early or late track. Decodes the SSD copy.
+  syncBuiltinSubtitles: async ({ id, source, tracks }) => {
+    for (const t of tracks.subtitles || []) {
+      await alignBuiltinSubtitle(id, t.index, { mediaFile: source, fresh: true })
+        .catch((err) => console.warn(`Built-in subtitle align failed (${id}:${t.index}): ${err.message}`));
+    }
+  },
 });
 
 async function startHlsSession(item, audioIndex = 0, startSec = 0, options = {}) {
@@ -4613,7 +5377,20 @@ async function startHlsSession(item, audioIndex = 0, startSec = 0, options = {})
   return session;
 }
 
-async function serveHlsInfo(req, res, itemId) {
+// The viewer's saved language beats the admin default; it is flagged as an admin pick
+// so players let it override a passively saved track, and the TV app needs no change.
+function applyLangPref(info, viewer) {
+  const pref = preferredTracks(viewer, info.audio, info.subtitles);
+  if (pref.audio !== null) {
+    info.defaultAudio = pref.audio;
+    info.defaultAudioAdmin = true;
+    info.preferredAudio = pref.audio;
+  }
+  if (pref.subtitle !== null) info.defaultSubtitle = pref.subtitle;
+  return info;
+}
+
+async function serveHlsInfo(req, res, itemId, viewer) {
   const item = (await findMediaById(itemId));
   if (!item) return send(res, 404, { error: 'Media not found.' });
   if (!item.mime.startsWith('video/')) return send(res, 400, { error: 'Not a video file.' });
@@ -4624,30 +5401,96 @@ async function serveHlsInfo(req, res, itemId) {
   const added = await subtitleStore.listExternal(itemId);
   if (packagePipeline) {
     const info = await packagePipeline.getInfo(item);
-    info.subtitles = [...(info.subtitles || []), ...added];
+    info.subtitles = [...(await subtitleStore.decorateBuiltin(itemId, info.subtitles)), ...added];
     info.canAddSubtitles = true;
-    return send(res, 200, info);
+    info.audio = await markOriginalAudio(item, info.audio);
+    const def = defaultAudioIndex(itemId, info.audio);
+    if (def) { info.defaultAudio = def.index; info.defaultAudioAdmin = def.admin; }
+    // Same-network TVs fetch segments straight from this PC instead of out and back through the tunnel.
+    if (info.masterUrl && LAN_URL) info.lanMasterUrl = `${LAN_URL}/lan/${lanToken(itemId)}/${itemId}/master.m3u8`;
+    if (LAN_URL && await canPlayOriginal(viewer)) info.lanOriginalUrl = `${LAN_URL}/lan/${lanToken(`original:${itemId}`)}/${itemId}/original`;
+    return send(res, 200, applyLangPref(info, viewer));
   }
   const tracks = await probeMediaTracks(mediaFilePath(item));
-  return send(res, 200, {
+  const audio = await markOriginalAudio(item, tracks.audio.length ? tracks.audio : [{ index: 0, label: 'Default', language: '', codec: '' }]);
+  const def = defaultAudioIndex(itemId, audio);
+  return send(res, 200, applyLangPref({
     id: itemId,
     name: item.name,
     duration: tracks.duration || 0,
-    audio: tracks.audio.length ? tracks.audio : [{ index: 0, label: 'Default', language: '', codec: '' }],
-    subtitles: [...tracks.subtitles, ...added],
+    audio,
+    defaultAudio: def ? def.index : 0,
+    defaultAudioAdmin: Boolean(def?.admin),
+    subtitles: [...(await subtitleStore.decorateBuiltin(itemId, tracks.subtitles)), ...added],
     canAddSubtitles: true,
     packageStatus: 'unavailable',
     packageReady: false,
+  }, viewer));
+}
+
+// ---- LAN fast path: package segments over the home network, outside the tunnel.
+// Tokens are per item and per server run (secret is random at start), handed out only by the
+// authenticated /hls/:id/info, and the listener accepts only private-network peers.
+const LAN_PORT = Number(process.env.LAN_PORT || 3001);
+const LAN_SECRET = crypto.randomBytes(32);
+function lanAddress() {
+  if (process.env.LAN_HOST !== undefined) return process.env.LAN_HOST;
+  for (const [name, addrs] of Object.entries(os.networkInterfaces())) {
+    if (/vEthernet|Tailscale|WSL|VirtualBox|VMware|Loopback/i.test(name)) continue;
+    const a = (addrs || []).find((x) => x.family === 'IPv4' && !x.internal && /^(192\.168\.|10\.)/.test(x.address));
+    if (a) return a.address;
+  }
+  return '';
+}
+const LAN_HOST = lanAddress();
+let LAN_URL = '';
+function lanToken(id) {
+  return crypto.createHmac('sha256', LAN_SECRET).update(String(id)).digest('base64url').slice(0, 22);
+}
+// "Original" quality (TV app): the untouched file over the home network, like a network-share
+// player. Opt-in per account via settings.originalQualityEmails while it is being tried out.
+async function canPlayOriginal(viewer) {
+  if (!viewer) return false;
+  try {
+    const emails = (await getSettings()).originalQualityEmails;
+    return Array.isArray(emails) && emails.map((e) => String(e).toLowerCase()).includes(String(viewer).toLowerCase());
+  } catch { return false; }
+}
+function isPrivatePeer(addr) {
+  const a = String(addr || '').replace(/^::ffff:/, '');
+  return /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(a);
+}
+function startLanServer() {
+  if (!LAN_HOST) return;
+  const srv = http.createServer((req, res) => {
+    const m = req.method === 'GET' && req.url.match(/^\/lan\/([\w-]{22})\/([0-9a-f-]{32,36})\/([^?]+)/i);
+    const original = m && m[3] === 'original';
+    const ok = m && isPrivatePeer(req.socket.remoteAddress)
+      && crypto.timingSafeEqual(Buffer.from(m[1]), Buffer.from(lanToken(original ? `original:${m[2]}` : m[2])));
+    if (!ok) { res.writeHead(404); return res.end(); }
+    if (original) return serveMedia(req, res, m[2], null).catch(() => res.destroy());
+    let rel; try { rel = decodeURIComponent(m[3]); } catch { res.writeHead(404); return res.end(); }
+    servePackageAsset(req, res, m[2], rel, true).catch(() => res.destroy());
+  });
+  srv.on('error', (e) => console.warn(`LAN stream server off: ${e.message}`));
+  srv.listen(LAN_PORT, LAN_HOST, () => {
+    LAN_URL = `http://${LAN_HOST}:${LAN_PORT}`;
+    console.log(`LAN stream server on ${LAN_URL}`);
   });
 }
 
-async function servePackageAsset(req, res, itemId, relPath) {
+async function servePackageAsset(req, res, itemId, relPath, lan = false) {
   if (!packagePipeline) return send(res, 503, { error: 'Package pipeline unavailable.' });
   const filePath = await packagePipeline.resolvePackageFile(itemId, relPath);
   if (!filePath) return send(res, 404, { error: 'Package asset not found.' });
   const type = packagePipeline.mimeForPackageFile(filePath);
   try {
-    const content = await fsp.readFile(filePath);
+    let content = await fsp.readFile(filePath);
+    // TV remotes before 1.15 cannot pick a quality: offer those apps only the ≤720p variants.
+    // shortcut: pre-1.15 TV apps only; drop once they have updated.
+    if (!lan && relPath === 'master.m3u8') {
+      content = Buffer.from(capMasterForTv(content.toString('utf8'), req.headers['user-agent']));
+    }
     res.writeHead(200, {
       'Content-Type': type,
       'Cache-Control': relPath.endsWith('.m3u8') ? 'no-cache' : 'public, max-age=86400',
@@ -4721,11 +5564,27 @@ async function hlsItemForStreaming(res, itemId) {
   const item = await findMediaById(itemId);
   if (!item) { send(res, 404, { error: 'Media not found.' }); return null; }
   if (!item.mime.startsWith('video/')) { send(res, 400, { error: 'Not a video file.' }); return null; }
+  // A file that never finished downloading (0 bytes) or vanished from disk cannot be
+  // transcoded; say so instead of spawning ffmpeg three times and answering 504.
+  const problem = await mediaFileProblem(item);
+  if (problem) { send(res, problem.status, { error: problem.error }); return null; }
   if (!(await hasFfmpeg())) {
     send(res, 503, { error: 'ffmpeg is required for in-browser playback.' });
     return null;
   }
   return item;
+}
+
+/** Why a media file cannot be streamed right now, or null when it looks fine. */
+async function mediaFileProblem(item) {
+  try {
+    const st = await fsp.stat(mediaFilePath(item));
+    if (st.size === 0) return { status: 409, error: 'This file is empty (0 bytes): its download did not finish. Download it again.' };
+    return null;
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { status: 404, error: 'The video file is missing from disk.' };
+    return null;
+  }
 }
 
 function hlsRequestParams(req, viewerFallback) {
@@ -5041,6 +5900,395 @@ async function deleteFolderMovie(item) {
   return { ok: true, item };
 }
 
+// —— Manage tab: find and delete library titles in bulk ——
+// Only the superadmin and admins the superadmin granted "delete" may use it — the
+// same rule as deleting a single movie from its card.
+const DELETION_LOG = path.join(DATA, 'deletions.jsonl');
+const MANAGE_MAX_DELETE = 500;
+const SIDECAR_EXTS = new Set(['.srt', '.ass', '.ssa', '.vtt', '.sub', '.idx', '.nfo', '.txt', '.jpg', '.jpeg', '.png', '.webp']);
+
+
+// —— Stream package sizes for the Manage tab ——
+// Every packaged title also has an HLS package (one full rendition per quality "rung"
+// plus audio tracks) under data/packages/<id>. Walking ~0.5M segment files takes tens
+// of seconds, so sizes are measured once per package, kept in package-sizes.json, and
+// only re-measured when the package's manifest changes (re-package / still encoding).
+const PACKAGE_SIZES_DB = path.join(DATA, 'package-sizes.json');
+let packageSizes = null;   // id -> { stamp, status, total, rungs: {1080p: n}, audio, other }
+let packageSizing = null;  // in-flight refresh
+
+async function dirBytes(dir) {
+  let total = 0;
+  let entries = [];
+  try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { return 0; }
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) total += await dirBytes(full);
+    else if (entry.isFile()) {
+      try { total += (await fsp.stat(full)).size; } catch { /* vanished mid-walk */ }
+    }
+  }
+  return total;
+}
+
+async function measurePackage(id) {
+  const dir = path.join(PACKAGES_DIR, id);
+  const out = { total: 0, rungs: {}, audio: 0, other: 0 };
+  let entries = [];
+  try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { return out; }
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    let bytes;
+    if (entry.isDirectory()) bytes = await dirBytes(full);
+    else {
+      try { bytes = (await fsp.stat(full)).size; } catch { bytes = 0; }
+    }
+    out.total += bytes;
+    const rung = entry.isDirectory() && entry.name.match(/^(?:stream|video)_(\d{3,4}p)$/i);
+    if (rung) out.rungs[rung[1]] = (out.rungs[rung[1]] || 0) + bytes;
+    else if (entry.isDirectory() && /^(stream_|audio_)/i.test(entry.name)) out.audio += bytes;
+    else out.other += bytes;
+  }
+  return out;
+}
+
+async function loadPackageSizes() {
+  if (packageSizes) return packageSizes;
+  try { packageSizes = JSON.parse(await fsp.readFile(PACKAGE_SIZES_DB, 'utf8')) || {}; } catch { packageSizes = {}; }
+  return packageSizes;
+}
+
+/** Measure new or changed packages in the background; resolves when done. */
+function refreshPackageSizes() {
+  if (packageSizing) return packageSizing;
+  packageSizing = (async () => {
+    const sizes = await loadPackageSizes();
+    let ids = [];
+    try {
+      ids = (await fsp.readdir(PACKAGES_DIR, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name);
+    } catch { /* no packages yet */ }
+    const present = new Set(ids);
+    let dirty = false;
+    for (const id of Object.keys(sizes)) if (!present.has(id)) { delete sizes[id]; dirty = true; }
+    let sinceSave = 0;
+    for (const id of ids) {
+      let stamp = 0;
+      let status = '';
+      try {
+        const manifestPath = path.join(PACKAGES_DIR, id, 'manifest.json');
+        stamp = (await fsp.stat(manifestPath)).mtimeMs;
+        status = JSON.parse(await fsp.readFile(manifestPath, 'utf8')).status || '';
+      } catch { /* no manifest yet: measure anyway */ }
+      const prev = sizes[id];
+      if (prev && prev.stamp === stamp && stamp && status === 'ready') continue;
+      sizes[id] = { stamp, status, ...(await measurePackage(id)) };
+      dirty = true;
+      if (++sinceSave >= 10) {
+        sinceSave = 0;
+        await fsp.writeFile(PACKAGE_SIZES_DB, JSON.stringify(sizes) + '\n').catch(() => {});
+      }
+    }
+    if (dirty) await fsp.writeFile(PACKAGE_SIZES_DB, JSON.stringify(sizes) + '\n').catch(() => {});
+  })().catch((err) => console.warn(`Package sizing failed: ${err.message}`))
+    .finally(() => { packageSizing = null; });
+  return packageSizing;
+}
+
+function forgetPackageSize(id) {
+  if (packageSizes && packageSizes[id]) delete packageSizes[id];
+}
+
+
+// —— Leftover stream packages ——
+// A title's id is a hash of its file path, so renaming or moving a file (or deleting it
+// while the server was down) leaves its old package behind under an id nothing uses.
+// The package queue only prunes ids it saw this run, so these used to pile up for good.
+const ORPHAN_MIN_AGE_MS = 10 * 60 * 1000;   // never touch a package written in the last 10 min
+
+/**
+ * Packages with no matching title. Returns { ok:false, reason } instead of a list when
+ * the library cannot be trusted to be complete (missing drive, failed scan), because
+ * then every package would look orphaned.
+ */
+async function findOrphanPackages({ fresh = true } = {}) {
+  const settings = await getSettings();
+  if (settings.sharedFolder) {
+    try { await fsp.access(settings.sharedFolder); } catch {
+      return { ok: false, reason: `The movies folder (${settings.sharedFolder}) is not reachable.` };
+    }
+  }
+  if (fresh) invalidateMediaCache();
+  const media = await allMedia();
+  if (settings.sharedFolder && !media.some((x) => x.source === 'folder')) {
+    return { ok: false, reason: 'The movies folder scanned as empty.' };
+  }
+  const known = new Set(media.map((x) => String(x.id).toLowerCase()));
+  let dirs = [];
+  try { dirs = (await fsp.readdir(PACKAGES_DIR, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name); } catch { /* none */ }
+  const sizes = await loadPackageSizes();
+  const items = [];
+  for (const id of dirs) {
+    if (known.has(id.toLowerCase())) continue;
+    if (packagePipeline && ['processing', 'pending'].includes(packagePipeline.getStatus(id)?.status)) continue;
+    const dir = path.join(PACKAGES_DIR, id);
+    let mtime = 0;
+    try { mtime = (await fsp.stat(dir)).mtimeMs; } catch { continue; }
+    if (Date.now() - mtime < ORPHAN_MIN_AGE_MS) continue;
+    let name = '';
+    let status = '';
+    try {
+      const man = JSON.parse(await fsp.readFile(path.join(dir, 'manifest.json'), 'utf8'));
+      name = String(man.name || '');
+      status = String(man.status || '');
+    } catch { /* interrupted before the manifest was written */ }
+    const bytes = Number(sizes[id]?.total) || await dirBytes(dir);
+    items.push({ id, name, status: status || 'unfinished', bytes, modified: new Date(mtime).toISOString() });
+  }
+  items.sort((a, b) => b.bytes - a.bytes);
+  return { ok: true, items, packages: dirs.length };
+}
+
+async function removeOrphanPackages(items, by) {
+  let bytes = 0;
+  const removed = [];
+  for (const o of items) {
+    if (packagePipeline) await packagePipeline.deletePackage(o.id);
+    else await fsp.rm(path.join(PACKAGES_DIR, o.id), { recursive: true, force: true }).catch(() => {});
+    forgetPackageSize(o.id);
+    bytes += o.bytes;
+    removed.push(o);
+  }
+  if (removed.length) {
+    const entry = { at: new Date().toISOString(), by, count: removed.length, bytes, files: removed.map((o) => `[leftover rungs] ${o.name || o.id}`) };
+    await fsp.appendFile(DELETION_LOG, JSON.stringify(entry) + '\n').catch(() => {});
+    if (packageSizes) await fsp.writeFile(PACKAGE_SIZES_DB, JSON.stringify(packageSizes) + '\n').catch(() => {});
+    console.log(`Removed ${removed.length} leftover stream package(s), ${(bytes / 1073741824).toFixed(2)} GB (${by}).`);
+  }
+  return { removed: removed.length, bytes };
+}
+
+/** Runs once after start-up. Refuses when "orphans" look like a broken scan rather than leftovers. */
+async function sweepOrphanPackages() {
+  const found = await findOrphanPackages();
+  if (!found.ok) { console.warn(`Leftover package sweep skipped: ${found.reason}`); return; }
+  if (!found.items.length) return;
+  const limit = Math.max(20, Math.floor(found.packages * 0.25));
+  if (found.items.length > limit) {
+    console.warn(`Leftover package sweep skipped: ${found.items.length} of ${found.packages} packages look unused, which is more than expected. Review them in Manage library.`);
+    return;
+  }
+  await removeOrphanPackages(found.items, 'startup sweep');
+}
+
+function mayManageLibrary(identity) {
+  const role = getRole(identity);
+  return role === 'superadmin' || (role === 'admin' && hasPermission(identity, 'delete'));
+}
+
+// Part-watched older than this is a forgotten title, not someone mid-film.
+const VIEWERS_RECENT_DAYS = 60;
+
+/**
+ * Per title: live streams (from Activity) and saved resume points (from progress.json),
+ * so a delete can warn before it pulls a film out from under someone.
+ */
+async function viewersOf(ids) {
+  const want = new Set(ids);
+  // Everyone else signs in with an email, so a viewer keyed by IP is the vault PC itself
+  // (its loopback or its own public IPv6, which rotates). All of those are one viewer.
+  const net = (key) => (String(key || '').includes('@') ? String(key) : 'this-pc');
+  const who = (key, email) => {
+    if (email) return email;
+    if (String(key || '').includes('@')) return String(key);
+    return 'This PC';
+  };
+  const out = new Map(ids.map((id) => [id, { id, now: [], partway: [] }]));
+  for (const st of activity.snapshot().streams) {
+    const id = String(st.itemId).toLowerCase();
+    if (!want.has(id)) continue;
+    out.get(id).now.push({
+      key: st.key,
+      who: who(st.key, st.email),
+      device: st.device?.label || '',
+      state: st.state,
+      position: Math.round(st.position || 0),
+      duration: Math.round(st.duration || 0),
+    });
+  }
+  const cutoff = Date.now() - VIEWERS_RECENT_DAYS * 86400000;
+  const store = await getProgress();
+  for (const [viewer, entries] of Object.entries(store)) {
+    if (!entries || typeof entries !== 'object') continue;
+    for (const [rawId, e] of Object.entries(entries)) {
+      const id = rawId.toLowerCase();
+      if (!want.has(id) || !(Number(e?.position) > 0)) continue;
+      const at = Date.parse(e.updatedAt || '') || 0;
+      if (at < cutoff) continue;
+      const row = out.get(id);
+      if (row.now.some((n) => net(n.key) === net(viewer))) continue;
+      row.partway.push({
+        net: net(viewer),
+        who: who(viewer, viewer.includes('@') ? viewer : ''),
+        position: Math.round(e.position),
+        duration: Math.round(Number(e.duration) || 0),
+        updatedAt: e.updatedAt,
+      });
+    }
+  }
+  const items = [...out.values()].map((r) => ({
+    ...r,
+    now: r.now.map(({ key, ...rest }) => rest),
+    // Newest first, one line per person / home network.
+    partway: r.partway
+      .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
+      .filter((p, i, all) => all.findIndex((q) => q.net === p.net) === i)
+      .map(({ net: _net, ...rest }) => rest),
+  }));
+  return {
+    items,
+    watchingNow: items.reduce((n, r) => n + r.now.length, 0),
+    partway: items.reduce((n, r) => n + r.partway.length, 0),
+  };
+}
+
+/** Every video in the library with what an admin needs to decide what to remove. */
+async function manageLibraryListing(identity) {
+  const items = (await allMedia()).filter((item) => String(item.mime || '').startsWith('video/'));
+  const engagement = await getEngagement();
+  const addedBy = canSeeAddedBy(identity) ? await getMovieAddedBy().catch(() => ({})) : {};
+  const sizes = await loadPackageSizes();
+  const out = [];
+  for (const item of items) {
+    const ep = parseEpisode(item.name);
+    const parsed = parseMovieName(item.name);
+    const meta = ep ? null : await readThumbMeta(item.id).catch(() => null);
+    const eng = engagement[item.id] || {};
+    const seen = Object.values(eng.viewers || {}).filter(Boolean).sort();
+    const row = {
+      id: item.id,
+      source: item.source === 'folder' ? 'folder' : 'upload',
+      path: item.source === 'folder'
+        ? item.name
+        : (item.albumName ? `${item.albumName}/${item.originalName || item.name}` : (item.originalName || item.name)),
+      size: Number(item.size) || 0,
+      createdAt: item.createdAt || null,
+      views: Number(eng.views) || 0,
+      lastWatched: seen.length ? seen[seen.length - 1] : null,
+    };
+    const pkg = sizes[item.id];
+    if (pkg) row.pkg = { total: pkg.total, rungs: pkg.rungs || {}, audio: pkg.audio || 0, status: pkg.status || '' };
+    if (ep) {
+      row.series = { key: ep.key, title: ep.title, season: ep.season, episode: ep.episode };
+      row.title = ep.title;
+    } else {
+      row.title = getTitleOverride(item.id) || meta?.title || parsed?.title || path.basename(item.name, path.extname(item.name));
+      if (parsed?.year) row.year = parsed.year;
+    }
+    if (item.source === 'folder' && item.file) {
+      const rec = addedBy[addedByKeyForPath(item.file)];
+      if (rec?.addedBy) row.addedBy = rec.addedBy;
+    }
+    out.push(row);
+  }
+  return out;
+}
+
+/** Subtitles / artwork named after a deleted video ("Movie.en.srt", "Movie.nfo"). */
+async function removeSidecars(videoFile) {
+  const dir = path.dirname(videoFile);
+  const stem = path.basename(videoFile, path.extname(videoFile)).toLowerCase();
+  let entries = [];
+  try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { return; }
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    const lower = entry.name.toLowerCase();
+    if (!SIDECAR_EXTS.has(path.extname(lower))) continue;
+    if (lower === stem || lower.startsWith(`${stem}.`)) {
+      await fsp.unlink(path.join(dir, entry.name)).catch(() => {});
+    }
+  }
+}
+
+/** Remove folders a delete left empty ("Show/Season 01"), never the library root itself. */
+async function pruneEmptyDirs(dirs, root) {
+  const base = path.resolve(root).toLowerCase();
+  const ordered = [...new Set(dirs.map((d) => path.resolve(d)))].sort((a, b) => b.length - a.length);
+  for (let dir of ordered) {
+    while (dir.toLowerCase().startsWith(base + path.sep)) {
+      let left;
+      try { left = await fsp.readdir(dir); } catch { break; }
+      if (left.length) break;
+      try { await fsp.rmdir(dir); } catch { break; }
+      dir = path.dirname(dir);
+    }
+  }
+}
+
+// Deleting many titles takes minutes (each stream package is thousands of files on the HDD) and
+// the public tunnel cuts a request off at 100 s, so a delete runs as a job the client polls.
+const manageDeleteJobs = new Map();
+function startManageDelete(identity, ids) {
+  const job = { id: crypto.randomBytes(12).toString('hex'), owner: actorLabel(identity), total: ids.length, done: 0, result: null };
+  manageDeleteJobs.set(job.id, job);
+  job.promise = manageDelete(identity, ids, () => { job.done += 1; })
+    .catch((err) => ({ deleted: [], failed: [], freed: 0, error: err.message || 'Delete failed.' }))
+    .then((result) => {
+      job.result = result;
+      setTimeout(() => manageDeleteJobs.delete(job.id), 30 * 60 * 1000).unref();
+    });
+  return job;
+}
+function manageDeleteState(job) {
+  if (!job.result) return { pending: true, job: job.id, done: job.done, total: job.total };
+  if (job.result.error) return { error: job.result.error };
+  return { ok: true, ...job.result };
+}
+
+async function manageDelete(identity, ids, onProgress) {
+  const settings = await getSettings();
+  const deleted = [];
+  const failed = [];
+  const dirs = [];
+  for (const id of ids) {
+    const item = await findMediaById(id);
+    if (!item) { failed.push({ id, error: 'Already gone.' }); continue; }
+    const sizes = await loadPackageSizes();
+    const size = (Number(item.size) || 0) + (Number(sizes[item.id]?.total) || 0);
+    let result;
+    if (item.source === 'folder') {
+      result = await deleteFolderMovie(item);
+      if (result.ok) {
+        await removeSidecars(item.file);
+        dirs.push(path.dirname(item.file));
+      }
+    } else {
+      result = await deleteUploadedMedia(item.id);
+    }
+    if (result.error) failed.push({ id, name: item.name, error: result.error });
+    else { forgetPackageSize(id); deleted.push({ id, name: item.name, size }); }
+    if (onProgress) onProgress();
+  }
+  if (settings.sharedFolder && dirs.length) await pruneEmptyDirs(dirs, settings.sharedFolder);
+  invalidateMediaCache();
+
+  const freed = deleted.reduce((sum, d) => sum + d.size, 0);
+  if (deleted.length) {
+    const entry = { at: new Date().toISOString(), by: actorLabel(identity), count: deleted.length, bytes: freed, files: deleted.map((d) => d.name) };
+    await fsp.appendFile(DELETION_LOG, JSON.stringify(entry) + '\n').catch(() => {});
+    console.log(`Manage: ${entry.by} deleted ${deleted.length} file(s), ${(freed / 1073741824).toFixed(2)} GB.`);
+  }
+  return { deleted, failed, freed };
+}
+
+/** Newest-first audit trail of Manage-tab deletions. */
+async function readDeletionLog(limit = 30) {
+  let raw = '';
+  try { raw = await fsp.readFile(DELETION_LOG, 'utf8'); } catch { return []; }
+  return raw.trim().split('\n').filter(Boolean).slice(-limit).reverse().map((line) => {
+    try { return JSON.parse(line); } catch { return null; }
+  }).filter(Boolean);
+}
+
 async function deleteAlbum(albumId) {
   const albums = await getAlbums();
   const album = albums.find((a) => a.id === albumId);
@@ -5077,6 +6325,12 @@ async function route(req, res) {
 
   // Public assets / auth endpoints (password mode login page).
   if (req.method === 'GET' && ['/style.css', '/login.js'].includes(url.pathname)) {
+    return serveFile(res, url.pathname.slice(1));
+  }
+  // App icons + web manifest (from D:/apps/_brand/icons). Before sign-in on purpose: iOS fetches the
+  // home-screen icon without the session cookie, so a gated icon means a blank tile.
+  if ((req.method === 'GET' || req.method === 'HEAD') && PUBLIC_ICON_FILES.has(url.pathname)) {
+    res.setHeader('Cache-Control', 'public, max-age=86400');
     return serveFile(res, url.pathname.slice(1));
   }
   // Which app builds are published. Public (the apps ask before sign-in): version numbers only.
@@ -5540,16 +6794,33 @@ async function route(req, res) {
     return send(res, 403, denyMessage(identity));
   }
   presence.touch({ key: meKey, email: identity.email || null, ip: normalizeIp(ip) }, url.pathname);
+  // Through the tunnel every request carries cf-ray; without it the device is on the home network.
+  const activityKey = activity.noteRequest({
+    key: meKey,
+    email: identity.email || null,
+    ip: normalizeIp(ip),
+    country: String(req.headers['cf-ipcountry'] || '').slice(0, 2).toUpperCase(),
+    lan: !req.headers['cf-ray'],
+  }, req, url);
+  activity.meter(res, activityKey);
   if (req.method === 'GET' && url.pathname === '/') return serveFile(res, 'index.html');
   if (req.method === 'GET' && url.pathname === '/app.js') return serveFile(res, 'app.js');
   if (req.method === 'GET' && url.pathname === '/theatre.js') return serveFile(res, 'theatre.js');
   if (req.method === 'GET' && url.pathname === '/tv.js') return serveFile(res, 'tv.js');
+  if (req.method === 'GET' && url.pathname === '/manage.js') return serveFile(res, 'manage.js');
+  if (req.method === 'GET' && url.pathname === '/home-logic.js') return serveFile(res, 'home-logic.js');
   // ES2015 builds + polyfills for old smart-TV browsers (see tools/build-legacy.js).
   if (req.method === 'GET' && url.pathname === '/app.legacy.js') return serveFile(res, 'app.legacy.js');
   if (req.method === 'GET' && url.pathname === '/theatre.legacy.js') return serveFile(res, 'theatre.legacy.js');
   if (req.method === 'GET' && url.pathname === '/tv.legacy.js') return serveFile(res, 'tv.legacy.js');
   if (req.method === 'GET' && url.pathname === '/legacy-polyfills.js') return serveFile(res, 'legacy-polyfills.js');
   if (req.method === 'GET' && url.pathname === '/style.css') return serveFile(res, 'style.css');
+  // "Explore internet": a self-contained page (public/explore.html) that shares nothing
+  // with the library app except the sign-in and this TMDB proxy, which keeps the key here.
+  if (req.method === 'GET' && url.pathname === '/explore') return serveFile(res, 'explore.html');
+  if (req.method === 'GET' && url.pathname === '/api/explore/tmdb') return exploreTmdb(res, url);
+  // Ad hosts the apps refuse to load inside Explore's embedded players (re-read by the TV app).
+  if (req.method === 'GET' && url.pathname === '/explore-blocklist.txt') return serveFile(res, 'explore-blocklist.txt');
   const extLinkReq = url.pathname.match(/^\/api\/media\/([0-9a-f-]{32,36})\/external-link$/i);
   if (req.method === 'GET' && extLinkReq) {
     const item = await findMediaById(extLinkReq[1]);
@@ -5590,8 +6861,8 @@ async function route(req, res) {
     }
     const items = await Promise.all(list.map((item) => publicMediaItem(item, meKey)));
     warmFreshMetadata(list);
-    // Only the superadmin sees which admin queued each Telegram download.
-    if (getRole(identity) === 'superadmin') {
+    // Only the superadmin (and delegated admin managers) see which admin queued each Telegram download.
+    if (canSeeAddedBy(identity)) {
       const addedByMap = await getMovieAddedBy();
       list.forEach((item, i) => {
         if (item.source !== 'folder' || !item.file) return;
@@ -5813,6 +7084,81 @@ async function route(req, res) {
     await setTitleOverride(target.id, title || null);
     return send(res, 200, { ok: true, id: target.id, title: title || null });
   }
+  // Default audio language for a film (admins with the rename permission). Body:
+  // { "language": "tel" } or a name ("Telugu"); blank clears it.
+  const defaultAudioRoute = url.pathname.match(/^\/api\/media\/([0-9a-f-]{32,36})\/default-audio$/i);
+  if (req.method === 'PUT' && defaultAudioRoute) {
+    if (!hasPermission(identity, 'rename')) {
+      return send(res, 403, { error: 'You do not have permission to change defaults.' });
+    }
+    const target = await findMediaById(defaultAudioRoute[1]);
+    if (!target) return send(res, 404, { error: 'Media not found.' });
+    const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+    const lang = String(body.language || '').replace(/[^a-z]/gi, '').toLowerCase().slice(0, 20);
+    await setAudioDefault(target.id, lang || null);
+    return send(res, 200, { ok: true, id: target.id, language: lang || null });
+  }
+
+  if (url.pathname === '/api/manage/library' && req.method === 'GET') {
+    if (!mayManageLibrary(identity)) return send(res, 403, { error: 'Only the superadmin and admins with the delete permission can manage the library.' });
+    // Give a running size scan a moment; otherwise answer with what is measured and
+    // let the page ask again (sizing: true) until every package has a size.
+    const scan = refreshPackageSizes();
+    const sized = await Promise.race([scan.then(() => true), new Promise((r) => setTimeout(() => r(false), 1500))]);
+    const items = await manageLibraryListing(identity);
+    // Packages whose title is no longer in the library still take disk space.
+    const found = await findOrphanPackages({ fresh: false });
+    const orphans = found.ok
+      ? { count: found.items.length, bytes: found.items.reduce((s, o) => s + o.bytes, 0), items: found.items }
+      : { count: 0, bytes: 0, items: [], unavailable: found.reason };
+    return send(res, 200, { items, history: await readDeletionLog(), sizing: !sized, orphans });
+  }
+  if (url.pathname === '/api/manage/orphans/delete' && req.method === 'POST') {
+    if (!mayManageLibrary(identity)) return send(res, 403, { error: 'Only the superadmin and admins with the delete permission can delete media.' });
+    let body;
+    try { body = JSON.parse((await readBody(req)).toString('utf8') || '{}'); } catch { return send(res, 400, { error: 'Bad request.' }); }
+    const ids = new Set(Array.isArray(body.ids) ? body.ids.map(String) : []);
+    if (!ids.size) return send(res, 400, { error: 'Nothing selected.' });
+    if (Number(body.confirmCount) !== ids.size) return send(res, 400, { error: 'Confirmation does not match the selection. Reload and try again.' });
+    // Re-check now: only remove what is still a leftover, never a package a title uses.
+    const found = await findOrphanPackages();
+    if (!found.ok) return send(res, 409, { error: `Not removing anything: ${found.reason}` });
+    const result = await removeOrphanPackages(found.items.filter((o) => ids.has(o.id)), actorLabel(identity));
+    return send(res, 200, { ok: true, ...result, skipped: ids.size - result.removed });
+  }
+  if (url.pathname === '/api/manage/delete' && req.method === 'POST') {
+    if (!mayManageLibrary(identity)) return send(res, 403, { error: 'Only the superadmin and admins with the delete permission can delete media.' });
+    let body;
+    try { body = JSON.parse((await readBody(req)).toString('utf8') || '{}'); } catch { return send(res, 400, { error: 'Bad request.' }); }
+    const ids = [...new Set(Array.isArray(body.ids) ? body.ids.map(String) : [])].filter((id) => /^[0-9a-f-]{32,36}$/i.test(id));
+    if (!ids.length) return send(res, 400, { error: 'Nothing selected.' });
+    if (ids.length > MANAGE_MAX_DELETE) return send(res, 400, { error: `Delete at most ${MANAGE_MAX_DELETE} files at a time.` });
+    // The client shows a type-to-confirm step; the count it confirmed must match what is sent.
+    if (Number(body.confirmCount) !== ids.length) return send(res, 400, { error: 'Confirmation does not match the selection. Reload and try again.' });
+    const job = startManageDelete(identity, ids);
+    // Small deletes answer directly; longer ones hand back a job to poll.
+    await Promise.race([job.promise, new Promise((resolve) => setTimeout(resolve, 8000))]);
+    const state = manageDeleteState(job);
+    return send(res, state.error ? 500 : state.pending ? 202 : 200, state);
+  }
+  const deleteJob = url.pathname.match(/^\/api\/manage\/delete\/([0-9a-f]{24})$/);
+  if (deleteJob && req.method === 'GET') {
+    if (!mayManageLibrary(identity)) return send(res, 403, { error: 'Not allowed.' });
+    const job = manageDeleteJobs.get(deleteJob[1]);
+    if (!job || job.owner !== actorLabel(identity)) return send(res, 404, { error: 'That delete is no longer tracked. Reload to see what was removed.' });
+    const state = manageDeleteState(job);
+    return send(res, state.error ? 500 : 200, state);
+  }
+
+  // Before a delete: who is streaming these titles right now, and who has them part-watched.
+  if (url.pathname === '/api/manage/viewers' && req.method === 'POST') {
+    if (!mayManageLibrary(identity) && !hasPermission(identity, 'delete')) return send(res, 403, { error: 'Not allowed.' });
+    let body;
+    try { body = JSON.parse((await readBody(req)).toString('utf8') || '{}'); } catch { return send(res, 400, { error: 'Bad request.' }); }
+    const ids = [...new Set(Array.isArray(body.ids) ? body.ids.map((id) => String(id).toLowerCase()) : [])]
+      .filter((id) => /^[0-9a-f-]{32,36}$/i.test(id)).slice(0, MANAGE_MAX_DELETE);
+    return send(res, 200, await viewersOf(ids));
+  }
 
   const deleteMedia = url.pathname.match(/^\/api\/media\/([0-9a-f-]{32,36})$/i);
   if (req.method === 'DELETE' && deleteMedia) {
@@ -5930,6 +7276,11 @@ async function route(req, res) {
     if (req.method === 'POST') {
       const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
       const saved = await recordProgress(meKey, progressRoute[1], body.position, body.duration, { audio: body.audio, subtitle: body.subtitle });
+      // Sent only when the viewer picks a track themselves: it becomes their language everywhere.
+      if (body.audioLang !== undefined || body.subLang !== undefined) {
+        await recordLangPref(meKey, { audioLang: body.audioLang, subLang: body.subLang });
+      }
+      activity.noteProgress(activityKey, progressRoute[1], body.position, body.duration);
       return send(res, 200, saved || { position: 0, duration: 0 });
     }
   }
@@ -5945,8 +7296,9 @@ async function route(req, res) {
     if (!episodes.length) return send(res, 404, { error: 'Series not found.' });
     const seasons = [...new Set(episodes.map((x) => x.ep.season))];
     const title = episodes[0].ep.title;
+    const year = episodes.map((x) => x.ep.year).find(Boolean) || null;
     if (req.method === 'POST' && !isAdmin(identity)) return send(res, 403, { error: 'Admins only.' });
-    const data = await seriesStore.info(key, title, seasons, { refresh: req.method === 'POST' });
+    const data = await seriesStore.info(key, title, seasons, { refresh: req.method === 'POST', year });
     return send(res, 200, { ...data, canRefresh: isAdmin(identity) });
   }
 
@@ -6063,14 +7415,18 @@ async function route(req, res) {
 
     const index = Number(indexRaw);
     const entry = (await subtitleStore.listExternal(itemId)).find((t) => t.index === index);
+    let builtin = false;
     if (!entry) {
-      return send(res, 400, { error: 'Auto-sync only works on subtitles added here, not built-in ones.' });
+      const tracks = await probeMediaTracks(mediaFilePath(item));
+      builtin = (tracks.subtitles || []).some((t) => t.index === index);
+      if (!builtin) return send(res, 404, { error: 'Subtitle not found.' });
     }
 
-    // Re-runs the line-by-line alignment from the original download (a shared in-flight
-    // run is reused). On success the track's url points at the re-timed copy.
+    // Re-runs the line-by-line alignment from the original download or the film's own
+    // track (a shared in-flight run is reused). On success the track's url points at
+    // the re-timed copy.
     try {
-      const r = await alignSubtitle(itemId, index);
+      const r = builtin ? await alignBuiltinSubtitle(itemId, index) : await alignSubtitle(itemId, index);
       if (!r.ok) {
         return send(res, 200, {
           ok: false,
@@ -6136,6 +7492,9 @@ async function route(req, res) {
       permissions: permissionsFor(identity),
       canManageAccess: canManageAccess(identity),
       canManageAdmins: canManageAdmins(identity),
+      canManageLibrary: mayManageLibrary(identity),
+      activity: await canSeeActivity(identity),
+      activityEnabled: role === 'superadmin' ? await activityEnabled() : undefined,
     });
   }
 
@@ -6147,60 +7506,15 @@ async function route(req, res) {
     const who = { key: meKey, email: identity.email || null, ip: normalizeIp(ip) };
     if (body.leaving === true) presence.leave(who);
     else if (body.engaged === true || body.watching === true) presence.touch(who, url.pathname, { activity: true });
+    if (body.player && typeof body.player === 'object') activity.notePlayer(activityKey, body.player);
     return send(res, 200, { ok: true });
   }
 
-  // ---- Show more info: active users behind a passkey ----
-  if (req.method === 'POST' && url.pathname === '/api/insights/unlock') {
-    const clientIp = normalizeIp(ip);
-    const failed = insightsFailureState(clientIp);
-    if (failed && failed.count >= INSIGHTS_MAX_FAILURES) {
-      const retryAfter = Math.max(1, Math.ceil((failed.resetAt - Date.now()) / 1000));
-      res.setHeader('Retry-After', String(retryAfter));
-      return send(res, 429, { error: 'Too many attempts. Try again in a few minutes.', retryAfter });
-    }
-    let body = {};
-    try { body = JSON.parse((await readBody(req)).toString('utf8') || '{}'); } catch { body = {}; }
-    const passkey = String(body.passkey ?? '').trim();
-    if (!passkey || !insightsPasskeyMatches(passkey)) {
-      insightsRecordFailure(clientIp);
-      const left = INSIGHTS_MAX_FAILURES - (insightsFailureState(clientIp)?.count || 0);
-      return send(res, 401, { error: 'That passkey is not right.', attemptsLeft: Math.max(0, left) });
-    }
-    insightsFailures.delete(clientIp);
-    const unlock = insightsIssueUnlock(meKey);
-    return send(res, 200, { ok: true, token: unlock.token, expiresAt: unlock.exp });
-  }
-  if (req.method === 'GET' && url.pathname === '/api/insights/active-users') {
-    if (!insightsUnlockValid(req, meKey)) return send(res, 401, { error: 'Enter the passkey to see this.', locked: true });
-    const snap = presence.snapshot();
-    const users = snap.users.map((u) => ({
-      email: u.email,
-      ip: u.ip,
-      me: u.key === meKey,
-      role: presenceRole(u),
-      status: u.status,
-      firstSeen: u.firstSeen,
-      lastSeen: u.lastSeen,
-      lastActive: u.lastActive,
-      runStart: u.runStart,
-      currentRunMs: u.currentRunMs,
-      todayMs: u.todayMs,
-      totalMs: u.totalMs,
-      runs: u.runs,
-    }));
-    return send(res, 200, {
-      now: snap.now,
-      idleMs: snap.idleMs,
-      activeMs: snap.activeMs,
-      onlineMs: snap.onlineMs,
-      counts: {
-        active: users.filter((u) => u.status === 'active').length,
-        idle: users.filter((u) => u.status === 'idle').length,
-        total: users.length,
-      },
-      users,
-    });
+  // ---- Activity: who is here, what they are watching, and what it costs the vault ----
+  if (req.method === 'GET' && url.pathname === '/api/activity') {
+    if (!isAdmin(identity)) return send(res, 403, { error: 'Only admins can see activity.' });
+    if (!(await activityEnabled())) return send(res, 403, { error: 'Activity is turned off in Settings.', disabled: true });
+    return send(res, 200, await activityReport(meKey));
   }
 
   // ---- Theatre ----
@@ -6615,7 +7929,11 @@ async function route(req, res) {
     }
     const wantsSubtitles = body.subtitles !== undefined;
     const wantsMetadata = body.metadata !== undefined;
-    if (!wantsFolder && !wantsEmail && !wantsSubtitles && !wantsMetadata) {
+    const wantsActivity = body.activity !== undefined;
+    if (wantsActivity && !isSuperadmin(identity)) {
+      return send(res, 403, { error: 'Only the superadmin can turn Activity on or off.' });
+    }
+    if (!wantsFolder && !wantsEmail && !wantsSubtitles && !wantsMetadata && !wantsActivity) {
       return send(res, 400, { error: 'Nothing to update.' });
     }
     if (folder) {
@@ -6645,6 +7963,7 @@ async function route(req, res) {
       }
     }
     if (folder !== undefined) next.sharedFolder = folder ? path.resolve(folder) : '';
+    if (wantsActivity) next.activity = { ...(current.activity || {}), enabled: Boolean(body.activity?.enabled) };
     if (body.notifyEmail !== undefined) next.notifyEmail = mergeNotifyEmail(current.notifyEmail, body.notifyEmail);
     if (wantsSubtitles) {
       const incoming = body.subtitles || {};
@@ -6662,6 +7981,7 @@ async function route(req, res) {
   }
   if (req.method === 'POST' && url.pathname === '/api/download/zip') return serveDownloadZip(req, res, identity);
   if (req.method === 'POST' && url.pathname === '/api/media') return upload(req, res, identity);
+  if (url.pathname === '/api/uploads' || url.pathname.startsWith('/api/uploads/')) return handleChunkUpload(req, res, url, identity);
   // Telegram bot routes
   if (url.pathname.startsWith('/api/telegram')) {
     if (!hasPermission(identity, 'telegram')) return send(res, 403, { error: 'You do not have permission to use the Telegram bot.' });
@@ -6680,6 +8000,36 @@ async function route(req, res) {
     }
     if (req.method === 'POST' && url.pathname === '/api/telegram/disconnect') {
       return send(res, 200, await telegramBot.handleDisconnect());
+    }
+    if (req.method === 'GET' && url.pathname === '/api/telegram/title-search') {
+      const q = String(url.searchParams.get('q') || '').trim().slice(0, 120);
+      const type = url.searchParams.get('type') === 'webseries' ? 'webseries' : 'movie';
+      if (q.length < 2) return send(res, 200, { results: [] });
+      try {
+        const results = await metadataStore.searchTitles(q, { type });
+        return send(res, 200, { results });
+      } catch (err) {
+        console.warn(`Title search failed for "${q}": ${err.message}`);
+        return send(res, 200, { results: [], error: 'Title lookup is unavailable right now.' });
+      }
+    }
+    if (req.method === 'GET' && url.pathname === '/api/telegram/ott-releases') {
+      const offset = Math.max(-8, Math.min(0, Math.trunc(Number(url.searchParams.get('week')) || 0)));
+      try {
+        return send(res, 200, await ottReleasesWeek(offset));
+      } catch (err) {
+        console.warn(`OTT releases lookup failed: ${err.message}`);
+        return send(res, err.status || 502, { error: err.status ? err.message : 'TMDB is not answering right now. Try again in a minute.' });
+      }
+    }
+    const ottInfo = url.pathname.match(/^\/api\/telegram\/ott-info\/(\d{1,9})$/);
+    if (req.method === 'GET' && ottInfo) {
+      try {
+        return send(res, 200, await metadataStore.lookup(Number(ottInfo[1])));
+      } catch (err) {
+        console.warn(`OTT film lookup failed for ${ottInfo[1]}: ${err.message}`);
+        return send(res, 502, { error: 'Could not load details.' });
+      }
     }
     if (req.method === 'POST' && url.pathname === '/api/telegram/jobs') {
       const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
@@ -6732,8 +8082,8 @@ async function route(req, res) {
   const thumb = url.pathname.match(/^\/thumb\/([0-9a-f-]{32,36})$/i);
   if (req.method === 'GET' && thumb) return serveThumb(req, res, thumb[1]);
 
-  const seekPreviewSheet = url.pathname.match(/^\/seek-preview\/([0-9a-f-]{32,36})\/sheet\.jpg$/i);
-  if (req.method === 'GET' && seekPreviewSheet) return serveSeekPreviewSheet(req, res, seekPreviewSheet[1]);
+  const seekPreviewSheet = url.pathname.match(/^\/seek-preview\/([0-9a-f-]{32,36})\/sheet-(\d{1,3})\.jpg$/i);
+  if (req.method === 'GET' && seekPreviewSheet) return serveSeekPreviewSheet(req, res, seekPreviewSheet[1], Number(seekPreviewSheet[2]));
 
   const seekPreviewFrame = url.pathname.match(/^\/seek-preview\/([0-9a-f-]{32,36})\/frame\.jpg$/i);
   if (req.method === 'GET' && seekPreviewFrame) return serveSeekPreviewFrame(req, res, seekPreviewFrame[1]);
@@ -6743,7 +8093,7 @@ async function route(req, res) {
 
   // HLS streaming endpoints (VLC-like in-browser playback)
   const hlsInfo = url.pathname.match(/^\/hls\/([0-9a-f-]{32,36})\/info$/i);
-  if (req.method === 'GET' && hlsInfo) return serveHlsInfo(req, res, hlsInfo[1]);
+  if (req.method === 'GET' && hlsInfo) return serveHlsInfo(req, res, hlsInfo[1], meKey);
 
   const hlsViewerFallback = String(viewerKey(identity) || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
 
@@ -6776,7 +8126,7 @@ async function route(req, res) {
 
   // Permanent CMAF packages (Netflix-style)
   const packageInfo = url.pathname.match(/^\/packages\/([0-9a-f-]{32,36})\/info$/i);
-  if (req.method === 'GET' && packageInfo) return serveHlsInfo(req, res, packageInfo[1]);
+  if (req.method === 'GET' && packageInfo) return serveHlsInfo(req, res, packageInfo[1], meKey);
 
   // Admin "Packaging" panel: live queue status plus retry / build-next controls.
   if (url.pathname === '/api/packages' && req.method === 'GET') {
@@ -6874,17 +8224,23 @@ ensureData().then(async () => {
       .then(() => checkNewMoviesAndNotify())
       .catch(() => {});
   });
-  http.createServer((req, res) => route(req, res).catch((error) => {
-    console.error(error);
-    if (res.headersSent) {
-      res.destroy();
-      return;
-    }
-    send(res, 400, { error: error.message || 'Request failed.' });
-  })).listen(PORT, HOST, () => {
+  http.createServer((req, res) => {
+    // Browsers ignore HSTS over plain http (LAN / 127.0.0.1), so it only bites via the tunnel.
+    res.setHeader('Strict-Transport-Security', 'max-age=15552000');
+    res.setHeader('Content-Security-Policy', "frame-ancestors 'self' https://nikolatesla.co.in https://*.nikolatesla.co.in");
+    return route(req, res).catch((error) => {
+      console.error(error);
+      if (res.headersSent) {
+        res.destroy();
+        return;
+      }
+      send(res, 400, { error: error.message || 'Request failed.' });
+    });
+  }).listen(PORT, HOST, () => {
     console.log(`Cinewave listening on ${HOST}:${PORT} (AUTH_MODE=${AUTH_MODE})`);
     reapOrphanedFfmpeg();
     console.log(`HLS max sessions=${HLS_MAX_SESSIONS}`);
+    startLanServer();
     if (packagePipeline) {
       console.log(`Package max jobs=${packagePipeline.PACKAGE_MAX_JOBS}`);
     }
@@ -6897,5 +8253,16 @@ ensureData().then(async () => {
     startMovieEmailWatcher();
     // Give start-up a minute to settle, then line up any added subtitle never checked.
     setTimeout(() => { alignPendingSubtitles().catch((err) => console.warn(`Subtitle sweep failed: ${err.message}`)); }, 60000);
+    // Films whose automatic subtitle search ran under a channel-tagged title
+    // ("@TG_Movies4u_…") get one more search now that the title parses cleanly.
+    setTimeout(() => {
+      (async () => {
+        for (const item of await allMedia()) {
+          if (item.source === 'folder' && hasUploaderTag(item.name) && !parseEpisode(item.name)) await autoSubtitle(item);
+        }
+      })().catch((err) => console.warn(`Subtitle retry sweep failed: ${err.message}`));
+    }, 90000);
+    // Clear stream packages left behind by renamed, moved or deleted files.
+    setTimeout(() => { sweepOrphanPackages().catch((err) => console.warn(`Leftover package sweep failed: ${err.message}`)); }, 3 * 60000);
   });
 });

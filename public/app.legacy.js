@@ -4,6 +4,7 @@ var __getOwnPropDescs = Object.getOwnPropertyDescriptors;
 var __getOwnPropSymbols = Object.getOwnPropertySymbols;
 var __hasOwnProp = Object.prototype.hasOwnProperty;
 var __propIsEnum = Object.prototype.propertyIsEnumerable;
+var __pow = Math.pow;
 var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
 var __spreadValues = (a, b) => {
   for (var prop in b || (b = {}))
@@ -37,7 +38,7 @@ var __async = (__this, __arguments, generator) => {
     step((generator = generator.apply(__this, __arguments)).next());
   });
 };
-var _a, _b, _c, _d, _e, _f, _g, _h, _i;
+var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k;
 const gallery = document.querySelector("#gallery");
 const fileInput = document.querySelector("#file-input");
 const browseFile = document.querySelector("#browse-file");
@@ -49,6 +50,7 @@ const albumPicker = document.querySelector("#album-picker");
 const albumRail = document.querySelector("#album-rail");
 const langRail = document.querySelector("#lang-rail");
 const primaryNav = document.querySelector("#primary-nav");
+const tabbar = document.querySelector("#tabbar");
 const newAlbumName = document.querySelector("#new-album-name");
 const createAlbumBtn = document.querySelector("#create-album");
 const fileList = document.querySelector("#file-list");
@@ -122,6 +124,14 @@ const folderPanel = document.querySelector("#folder-panel");
 const emailPanel = document.querySelector("#email-panel");
 const telegramPanel = document.querySelector("#telegram-panel");
 const downloadsPanel = document.querySelector("#downloads-panel");
+const openDownloads = document.querySelector("#open-downloads");
+openDownloads == null ? void 0 : openDownloads.addEventListener("click", () => {
+  document.dispatchEvent(new CustomEvent("cinewave:open-settings", { detail: { panel: "downloads-panel" } }));
+  setTimeout(() => {
+    var _a2;
+    return (_a2 = document.querySelector("#telegram-movie-name")) == null ? void 0 : _a2.focus();
+  }, 50);
+});
 const packagingPanel = document.querySelector("#packaging-panel");
 const packagingList = document.querySelector("#packaging-list");
 const packagingSummary = document.querySelector("#packaging-summary");
@@ -153,9 +163,7 @@ const telegramDialogs = document.querySelector("#telegram-dialogs");
 const telegramMovieForm = document.querySelector("#telegram-movie-form");
 const telegramMovieName = document.querySelector("#telegram-movie-name");
 const telegramMovieStatus = document.querySelector("#telegram-movie-status");
-const telegramMovieOptions = document.querySelector("#telegram-movie-options");
 const telegramWebseriesOptions = document.querySelector("#telegram-webseries-options");
-const telegramMovieQuality = document.querySelector("#telegram-movie-quality");
 const telegramSeason = document.querySelector("#telegram-season");
 const telegramEpisode = document.querySelector("#telegram-episode");
 const telegramEpisodeField = document.querySelector("#telegram-episode-field");
@@ -254,7 +262,7 @@ let searchQuery = storageGet(SEARCH_KEY) || "";
 const LANG_KEY = "cinewave-language";
 let activeLanguage = storageGet(LANG_KEY) || "all";
 const TAB_KEY = "cinewave-tab";
-const BROWSE_TABS = ["home", "series", "movies", "new", "mylist", "languages"];
+const BROWSE_TABS = ["home", "series", "movies", "mylist", "languages"];
 let activeTab = BROWSE_TABS.includes(storageGet(TAB_KEY)) ? storageGet(TAB_KEY) : "home";
 let pendingFiles = [];
 let playerToastTimer = 0;
@@ -813,6 +821,12 @@ function playBadge() {
   badge.innerHTML = '<svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M8 5.5v13l11-6.5L8 5.5Z"/></svg>';
   return badge;
 }
+function certLabel(raw) {
+  let c = String(raw || "").replace(/\s*\([A-Z]{2}\)$/, "").trim();
+  if (!c || /^(NR|N\/A|Not Rated|Unrated)$/i.test(c)) return "";
+  if (/^\d+A?$/.test(c)) c = `${parseInt(c, 10)}+`;
+  return c;
+}
 function formatPlayerTime(sec) {
   if (!Number.isFinite(sec) || sec < 0) return "0:00";
   const total = Math.floor(sec);
@@ -1202,7 +1216,7 @@ function openPipelineDialog(ref) {
       const { dl } = m;
       if (dl.state === "downloading" && !samples.dl) samples.dl = { t: Date.now(), p: dl.progress };
       let note = "Finding the best copy…";
-      if (dl.state === "queued") note = dl.queuePosition > 1 ? `Waiting — #${dl.queuePosition} in the download queue` : "Starting soon";
+      if (dl.state === "queued") note = dl.queuePosition > 1 ? `Waiting — #${dl.queuePosition} in the Add to Cinewave queue` : "Starting soon";
       else if (dl.state === "downloading") note = [`${dl.progress}%`, pipeEta(samples.dl, dl.progress)].filter(Boolean).join(" · ");
       setStep("download", "active", note, dl.state === "downloading" ? dl.progress : null);
       setStep("encode", "todo");
@@ -1474,7 +1488,6 @@ function inlinePlayer(item, onClose, opts = {}) {
   seekPreview.hidden = true;
   const seekThumb = document.createElement("div");
   seekThumb.className = "nf-seek-thumb";
-  seekThumb.style.backgroundImage = `url("/thumb/${item.id}")`;
   const seekTimeEl = document.createElement("div");
   seekTimeEl.className = "nf-seek-time";
   seekTimeEl.textContent = "0:00";
@@ -1698,7 +1711,11 @@ function inlinePlayer(item, onClose, opts = {}) {
   volHud.className = "nf-vol-hud";
   volHud.setAttribute("aria-hidden", "true");
   volHud.innerHTML = '<span class="nf-vol-hud-icon"></span><span class="nf-vol-hud-track"><i class="nf-vol-hud-fill"></i><span class="nf-vol-hud-knob"><i></i></span></span>';
-  shell.append(v, tapLayer, subLayer, overlay, centerFlash, skipInd, volHud, panel);
+  const holdBadge = document.createElement("div");
+  holdBadge.className = "nf-hold-badge";
+  holdBadge.setAttribute("aria-hidden", "true");
+  holdBadge.innerHTML = '<span>2×</span><span class="nf-skip-chevrons"><i></i><i></i></span>';
+  shell.append(v, tapLayer, subLayer, overlay, centerFlash, skipInd, holdBadge, volHud, panel);
   playerFsHost().append(shell);
   if (playerHandoverCssFs) {
     playerHandoverCssFs = false;
@@ -2043,7 +2060,7 @@ function inlinePlayer(item, onClose, opts = {}) {
   applyPlaybackSpeed();
   let qualityPref = "auto";
   const QUALITY_CHOICES = ["1080p", "720p"];
-  const qualityLabel = (track) => {
+  const qualityLabel2 = (track) => {
     const w = Number(track == null ? void 0 : track.width) || 0;
     const h = Number(track == null ? void 0 : track.height) || 0;
     if (w >= 3e3) return "4K";
@@ -2062,7 +2079,7 @@ function inlinePlayer(item, onClose, opts = {}) {
     }
     const byLabel = /* @__PURE__ */ new Map();
     for (const t of tracks) {
-      const label = qualityLabel(t);
+      const label = qualityLabel2(t);
       if (!QUALITY_CHOICES.includes(label)) continue;
       if (!byLabel.has(label)) byLabel.set(label, { label, width: Number(t.width) || 0, height: Number(t.height) || 0 });
     }
@@ -2071,7 +2088,7 @@ function inlinePlayer(item, onClose, opts = {}) {
   const activeRungLabel = () => {
     try {
       const t = ((shakaPlayer == null ? void 0 : shakaPlayer.getVariantTracks()) || []).find((x) => x.active);
-      return t ? qualityLabel(t) : "";
+      return t ? qualityLabel2(t) : "";
     } catch (e) {
       return "";
     }
@@ -2100,7 +2117,7 @@ function inlinePlayer(item, onClose, opts = {}) {
         const tracks = shakaPlayer.getVariantTracks() || [];
         const active = tracks.find((t) => t.active) || null;
         const sameAudio = (t) => !active || t.language === active.language && (t.audioId == null || active.audioId == null || t.audioId === active.audioId);
-        const pick = tracks.find((t) => qualityLabel(t) === qualityPref && sameAudio(t)) || tracks.find((t) => qualityLabel(t) === qualityPref);
+        const pick = tracks.find((t) => qualityLabel2(t) === qualityPref && sameAudio(t)) || tracks.find((t) => qualityLabel2(t) === qualityPref);
         if (pick) {
           shakaPlayer.configure({ abr: { enabled: false } });
           shakaPlayer.selectVariantTrack(
@@ -2804,11 +2821,21 @@ function inlinePlayer(item, onClose, opts = {}) {
       return none;
     }
   });
-  const savePrefs = () => {
+  const savePrefs = ({ audioLang = false, subLang = false } = {}) => {
+    var _a3, _b3;
+    const body = { audio: selectedAudio, subtitle: selectedSub };
+    if (audioLang) {
+      const lang = (_a3 = trackInfo.audio.find((t) => t.index === selectedAudio)) == null ? void 0 : _a3.language;
+      if (lang) body.audioLang = lang;
+    }
+    if (subLang) {
+      const lang = selectedSub < 0 ? "off" : (_b3 = trackInfo.subtitles.find((t) => t.index === selectedSub)) == null ? void 0 : _b3.language;
+      if (lang) body.subLang = lang;
+    }
     fetch(progressUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ audio: selectedAudio, subtitle: selectedSub }),
+      body: JSON.stringify(body),
       keepalive: true
     }).catch(() => {
     });
@@ -2959,6 +2986,8 @@ function inlinePlayer(item, onClose, opts = {}) {
         mk("+0.5s", 0.5, "Show subtitles later")
       );
       subList.append(row);
+    }
+    if (current && selectedSub >= 0) {
       const auto = document.createElement("li");
       auto.className = "nf-track-item nf-sub-auto";
       const autoBtn = document.createElement("button");
@@ -3321,7 +3350,7 @@ function inlinePlayer(item, onClose, opts = {}) {
     if (!silent) (_a3 = party == null ? void 0 : party.onIntent) == null ? void 0 : _a3.call(party, { type: "audio", audio: audioIndex });
     if (usingPackage && shakaPlayer) {
       selectedAudio = audioIndex;
-      savePrefs();
+      savePrefs({ audioLang: !silent });
       rebuildTrackLists();
       closePanel();
       if (selectPackageAudio(audioIndex)) {
@@ -3332,7 +3361,7 @@ function inlinePlayer(item, onClose, opts = {}) {
     }
     audioSwitching = true;
     selectedAudio = audioIndex;
-    savePrefs();
+    savePrefs({ audioLang: !silent });
     const abs = mediaTime();
     rebuildTrackLists();
     closePanel();
@@ -3343,7 +3372,7 @@ function inlinePlayer(item, onClose, opts = {}) {
     var _a3;
     selectedSub = subIndex;
     if (!silent) (_a3 = party == null ? void 0 : party.onIntent) == null ? void 0 : _a3.call(party, { type: "sub", sub: subIndex });
-    savePrefs();
+    savePrefs({ subLang: !silent });
     applySubtitleSelection();
     rebuildTrackLists();
     ensureSubtitleTracks();
@@ -3499,6 +3528,9 @@ function inlinePlayer(item, onClose, opts = {}) {
     clearTimeout(hideTimer);
     clearTimeout(flashTimer);
     clearTimeout(skipIndTimer);
+    clearTimeout(holdTimer);
+    window.removeEventListener("blur", endHold);
+    window.__cwPlayerReport = null;
     clearTimeout(seekPreviewTimer);
     clearTimeout(seekSpritePoll);
     const fsHost = shell.parentElement;
@@ -3734,6 +3766,107 @@ function inlinePlayer(item, onClose, opts = {}) {
   ));
   let touchTap = null;
   let suppressClickUntil = 0;
+  const HOLD_MS = 500;
+  const HOLD_RATE = 2;
+  let holdTimer = 0;
+  let holdPointer = null;
+  let holding = false;
+  const startHold = () => {
+    holdTimer = 0;
+    if (destroyed || v.paused || v.ended || !panel.hidden) {
+      holdPointer = null;
+      return;
+    }
+    holding = true;
+    touchTap = null;
+    lastTapAt = 0;
+    clearTimeout(tapTimer);
+    try {
+      v.playbackRate = Math.max(HOLD_RATE, playbackSpeed);
+    } catch (e) {
+    }
+    holdBadge.classList.add("is-on");
+    hideControlsNow();
+  };
+  const endHold = () => {
+    clearTimeout(holdTimer);
+    holdTimer = 0;
+    holdPointer = null;
+    if (!holding) return;
+    holding = false;
+    suppressClickUntil = Date.now() + 600;
+    try {
+      v.playbackRate = playbackSpeed;
+    } catch (e) {
+    }
+    holdBadge.classList.remove("is-on");
+  };
+  const onHoldPointerDown = (e) => {
+    if (party || holding || isControlTarget(e.target)) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    endHold();
+    holdPointer = { id: e.pointerId, x: e.clientX, y: e.clientY };
+    holdTimer = setTimeout(startHold, HOLD_MS);
+  };
+  const onHoldPointerMove = (e) => {
+    if (!holdPointer || holding || e.pointerId !== holdPointer.id) return;
+    if (Math.hypot(e.clientX - holdPointer.x, e.clientY - holdPointer.y) > 24) endHold();
+  };
+  const onHoldPointerEnd = (e) => {
+    if (holdPointer && e.pointerId === holdPointer.id) endHold();
+  };
+  if (!party) {
+    shell.addEventListener("pointerdown", onHoldPointerDown, { passive: true, capture: true });
+    shell.addEventListener("pointermove", onHoldPointerMove, { passive: true, capture: true });
+    shell.addEventListener("pointerup", onHoldPointerEnd, { passive: true, capture: true });
+    shell.addEventListener("pointercancel", onHoldPointerEnd, { passive: true, capture: true });
+    shell.addEventListener("contextmenu", (e) => {
+      if ((holdPointer || holding) && !isControlTarget(e.target)) e.preventDefault();
+    });
+    window.addEventListener("blur", endHold);
+    v.addEventListener("pause", endHold);
+  }
+  window.__cwPlayerReport = () => {
+    var _a3, _b3, _c3, _d3;
+    if (destroyed) return null;
+    let bitrate = 0;
+    try {
+      if (usingPackage && shakaPlayer) bitrate = Number((_a3 = shakaPlayer.getStats()) == null ? void 0 : _a3.streamBandwidth) || 0;
+      else if (hls && ((_b3 = hls.levels) == null ? void 0 : _b3[hls.currentLevel])) bitrate = Number(hls.levels[hls.currentLevel].bitrate) || 0;
+    } catch (e) {
+    }
+    let buffer = 0;
+    try {
+      for (let i = 0; i < v.buffered.length; i += 1) {
+        if (v.buffered.start(i) <= v.currentTime + 0.5 && v.buffered.end(i) >= v.currentTime) buffer = v.buffered.end(i) - v.currentTime;
+      }
+    } catch (e) {
+    }
+    let dropped = 0;
+    try {
+      dropped = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality().droppedVideoFrames : 0;
+    } catch (e) {
+    }
+    const audio = trackInfo.audio.find((t) => t.index === selectedAudio);
+    const sub = (trackInfo.subtitles || []).find((t) => t.index === selectedSub);
+    return {
+      itemId: item.id,
+      paused: v.paused,
+      speed: v.playbackRate || 1,
+      position: mediaTime(),
+      duration: totalDuration(),
+      width: v.videoWidth || 0,
+      height: v.videoHeight || 0,
+      bitrate,
+      buffer: Math.round(buffer),
+      dropped,
+      audio: (audio == null ? void 0 : audio.label) || "",
+      subtitle: selectedSub >= 0 ? (sub == null ? void 0 : sub.label) || "On" : "",
+      mode: usingPackage ? "package" : usingHls ? "transcode" : "direct",
+      fullscreen: realFs() || shell.classList.contains("nf-player--fs"),
+      screen: `${((_c3 = window.screen) == null ? void 0 : _c3.width) || 0}x${((_d3 = window.screen) == null ? void 0 : _d3.height) || 0}`
+    };
+  };
   const onTouchPointerDown = (e) => {
     if (e.pointerType !== "touch" || isControlTarget(e.target)) {
       touchTap = null;
@@ -3777,8 +3910,27 @@ function inlinePlayer(item, onClose, opts = {}) {
   const SEEK_FRAME_BUCKET = 2;
   let lastLivePreviewUrl = "";
   let livePreviewToken = 0;
+  let lastSeekTarget = -1;
+  const setSeekThumbAspect = (w, h) => {
+    if (w > 0 && h > 0) seekThumb.style.aspectRatio = `${w} / ${h}`;
+  };
+  const loadSeekSheet = (n) => {
+    const sheet = seekSprite == null ? void 0 : seekSprite.sheets[n];
+    if (!sheet || sheet.image) return;
+    const img = new Image();
+    sheet.image = img;
+    img.onload = () => {
+      sheet.loaded = true;
+      if (destroyed || seekPreview.hidden || lastSeekTarget < 0) return;
+      applySpriteFrame(lastSeekTarget);
+    };
+    img.onerror = () => {
+      sheet.image = null;
+    };
+    img.src = sheet.url;
+  };
   const applySpriteFrame = (targetSec) => {
-    if (!(seekSprite == null ? void 0 : seekSprite.image)) return false;
+    if (!seekSprite) return false;
     const {
       interval,
       columns,
@@ -3786,22 +3938,24 @@ function inlinePlayer(item, onClose, opts = {}) {
       tileWidth,
       tileHeight,
       count,
-      url: url2
+      sheets
     } = seekSprite;
-    const idx = Math.min(
-      count - 1,
-      Math.max(0, Math.floor(Math.max(0, targetSec) / interval))
-    );
-    const col = idx % columns;
-    const row = Math.floor(idx / columns);
-    const displayW = seekThumb.clientWidth || tileWidth;
-    const displayH = seekThumb.clientHeight || tileHeight;
-    const scaleX = displayW / tileWidth;
-    const scaleY = displayH / tileHeight;
-    seekThumb.style.backgroundImage = `url("${url2}")`;
-    seekThumb.style.backgroundSize = `${columns * tileWidth * scaleX}px ${rows * tileHeight * scaleY}px`;
-    seekThumb.style.backgroundPosition = `-${col * tileWidth * scaleX}px -${row * tileHeight * scaleY}px`;
-    seekThumb.style.backgroundRepeat = "no-repeat";
+    const idx = Math.min(count - 1, Math.max(0, Math.floor(Math.max(0, targetSec) / interval)));
+    const perSheet = columns * rows;
+    const sheet = sheets[Math.floor(idx / perSheet)];
+    if (!sheet) return false;
+    if (!sheet.loaded) {
+      loadSeekSheet(Math.floor(idx / perSheet));
+      return false;
+    }
+    const local = idx % perSheet;
+    const col = local % columns;
+    const row = Math.floor(local / columns);
+    setSeekThumbAspect(tileWidth, tileHeight);
+    const scale = (seekThumb.clientWidth || tileWidth) / tileWidth;
+    seekThumb.style.backgroundImage = `url("${sheet.url}")`;
+    seekThumb.style.backgroundSize = `${sheet.image.naturalWidth * scale}px ${sheet.image.naturalHeight * scale}px`;
+    seekThumb.style.backgroundPosition = `-${col * tileWidth * scale}px -${row * tileHeight * scale}px`;
     seekPreview.classList.add("is-ready");
     return true;
   };
@@ -3813,11 +3967,12 @@ function inlinePlayer(item, onClose, opts = {}) {
     const token = ++livePreviewToken;
     const img = new Image();
     img.onload = () => {
-      if (destroyed || token !== livePreviewToken || (seekSprite == null ? void 0 : seekSprite.image)) return;
+      if (destroyed || token !== livePreviewToken) return;
+      if (applySpriteFrame(lastSeekTarget)) return;
+      setSeekThumbAspect(img.naturalWidth, img.naturalHeight);
       seekThumb.style.backgroundImage = `url("${url2}")`;
       seekThumb.style.backgroundSize = "cover";
       seekThumb.style.backgroundPosition = "center";
-      seekThumb.style.backgroundRepeat = "no-repeat";
       seekPreview.classList.add("is-ready");
     };
     img.src = url2;
@@ -3829,14 +3984,19 @@ function inlinePlayer(item, onClose, opts = {}) {
     const dur = totalDuration();
     const target = dur > 0 ? ratio * dur : 0;
     const x = ratio * width;
+    lastSeekTarget = target;
     seekTimeEl.textContent = formatPlayerTime(target);
     seekCursor.style.left = `${x}px`;
     seekCursor.hidden = false;
-    const previewWidth = seekPreview.offsetWidth || 168;
+    if (seekSprite && !seekSprite.warmed) {
+      seekSprite.warmed = true;
+      seekSprite.sheets.forEach((_, n) => loadSeekSheet(n));
+    }
+    seekPreview.hidden = false;
+    const previewWidth = seekPreview.offsetWidth || 240;
     const pad = previewWidth / 2 + 4;
     const previewX = Math.min(width - pad, Math.max(pad, x));
     seekPreview.style.left = `${previewX}px`;
-    seekPreview.hidden = false;
     if (dur > 0) {
       if (!applySpriteFrame(target)) {
         clearTimeout(seekPreviewTimer);
@@ -3846,36 +4006,34 @@ function inlinePlayer(item, onClose, opts = {}) {
     return target;
   };
   const attachSeekSprite = (meta) => {
-    if (!(meta == null ? void 0 : meta.ready) || !meta.url) return;
-    const img = new Image();
-    img.onload = () => {
-      if (destroyed) return;
-      seekSprite = {
-        interval: Number(meta.interval) || 10,
-        columns: Number(meta.columns) || 10,
-        rows: Number(meta.rows) || 1,
-        tileWidth: Number(meta.tileWidth) || 160,
-        tileHeight: Number(meta.tileHeight) || 90,
-        count: Number(meta.count) || 1,
-        url: meta.url,
-        image: img
-      };
-      seekPreview.classList.add("is-ready");
+    if (!(meta == null ? void 0 : meta.ready) || !Array.isArray(meta.sheets) || !meta.sheets.length) return;
+    const prev = seekSprite;
+    seekSprite = {
+      interval: Number(meta.interval) || 10,
+      columns: Number(meta.columns) || 10,
+      rows: Number(meta.rows) || 10,
+      tileWidth: Number(meta.tileWidth) || 320,
+      tileHeight: Number(meta.tileHeight) || 180,
+      count: Number(meta.count) || 1,
+      // Keep sheets already fetched when a poll adds newly built ones.
+      sheets: meta.sheets.map((url2) => (prev == null ? void 0 : prev.sheets.find((s) => s.url === url2)) || { url: url2, image: null, loaded: false }),
+      warmed: false
     };
-    img.src = meta.url;
+    setSeekThumbAspect(seekSprite.tileWidth, seekSprite.tileHeight);
+    const idx = Math.floor((v.currentTime || 0) / seekSprite.interval);
+    loadSeekSheet(Math.min(seekSprite.sheets.length - 1, Math.floor(idx / (seekSprite.columns * seekSprite.rows))));
+    if (prev == null ? void 0 : prev.warmed) {
+      seekSprite.warmed = true;
+      seekSprite.sheets.forEach((_, n) => loadSeekSheet(n));
+    }
   };
   const warmSeekSprite = () => {
     const poll = () => {
       if (destroyed) return;
       fetch(`/seek-preview/${item.id}`).then((r) => r.ok ? r.json() : null).then((meta) => {
         if (destroyed || !meta) return;
-        if (meta.ready) {
-          attachSeekSprite(meta);
-          return;
-        }
-        if (meta.generating) {
-          seekSpritePoll = setTimeout(poll, 2e3);
-        }
+        if (meta.ready) attachSeekSprite(meta);
+        if (meta.generating) seekSpritePoll = setTimeout(poll, meta.ready ? 5e3 : 2500);
       }).catch(() => {
         if (!destroyed) seekSpritePoll = setTimeout(poll, 4e3);
       });
@@ -4124,7 +4282,7 @@ function inlinePlayer(item, onClose, opts = {}) {
     const facts = (s) => {
       var _a4, _b4;
       const m = (s.episode ? nextEpisode.item : mediaItems.find((x) => x.id === s.id)) || {};
-      const backdrop = m.hasBackdrop ? `/backdrop/${m.id}` : m.seriesBackdrop && ((_a4 = m.series) == null ? void 0 : _a4.key) ? `/backdrop/series/${encodeURIComponent(m.series.key)}` : "";
+      const backdrop = m.hasBackdrop ? `/backdrop/${m.id}${m.thumbVersion ? `?v=${encodeURIComponent(m.thumbVersion)}` : ""}` : m.seriesBackdrop && ((_a4 = m.series) == null ? void 0 : _a4.key) ? `/backdrop/series/${encodeURIComponent(m.series.key)}` : "";
       const meta = [];
       if (s.episode) {
         meta.push(nextEpisode.code || "");
@@ -4134,7 +4292,7 @@ function inlinePlayer(item, onClose, opts = {}) {
         if (s.year || m.year) meta.push(String(s.year || m.year));
         meta.push(s.seriesKey ? "Series" : m.runtimeLabel || "");
         if (!s.seriesKey && m.id) meta.push(languageLabel(m));
-        if (m.certification) meta.push(m.certification);
+        if (certLabel(m.certification)) meta.push(certLabel(m.certification));
         meta.push(...(((_b4 = s.match) == null ? void 0 : _b4.length) ? s.match : m.genres || []).slice(0, 2));
       }
       return {
@@ -4354,6 +4512,14 @@ function inlinePlayer(item, onClose, opts = {}) {
     canAddSubtitles = data.canAddSubtitles !== false;
     if (trackInfo.duration > 0) knownDuration = trackInfo.duration;
     if (selectedAudio < 0 && trackInfo.audio.length) selectedAudio = trackInfo.audio[0].index;
+    if (Number.isFinite(Number(data.defaultAudio)) && trackInfo.audio.some((a) => a.index === Number(data.defaultAudio))) {
+      trackInfo.defaultAudio = Number(data.defaultAudio);
+      trackInfo.defaultAudioAdmin = Boolean(data.defaultAudioAdmin);
+      selectedAudio = trackInfo.defaultAudio;
+    }
+    if (trackInfo.audio.some((a) => a.index === data.preferredAudio)) trackInfo.preferredAudio = data.preferredAudio;
+    const ds = data.defaultSubtitle;
+    if (ds === -1 || trackInfo.subtitles.some((s) => s.index === ds)) trackInfo.preferredSub = ds;
     updateProgress();
     rebuildTrackLists();
     if (!packageReady && (data.packageStatus === "pending" || data.packageStatus === "processing")) {
@@ -4366,6 +4532,7 @@ function inlinePlayer(item, onClose, opts = {}) {
     return data;
   }).catch(() => null);
   const setupPlayer = () => __async(null, null, function* () {
+    var _a3, _b3;
     const [info, saved] = yield Promise.all([loadTrackInfo(), loadResumePoint()]);
     if (destroyed) return;
     resumeFrom = saved.position;
@@ -4377,12 +4544,16 @@ function inlinePlayer(item, onClose, opts = {}) {
       if (pa != null && trackInfo.audio.some((a) => a.index === pa)) selectedAudio = pa;
       if (ps != null && (ps === -1 || trackInfo.subtitles.some((su) => su.index === ps))) selectedSub = ps;
     }
-    if (saved.audio !== null && trackInfo.audio.some((a) => a.index === saved.audio)) {
+    const nativeFirst = (_b3 = (_a3 = trackInfo.audio[0]) == null ? void 0 : _a3.index) != null ? _b3 : 0;
+    const passiveSave = trackInfo.defaultAudioAdmin && saved.audio === nativeFirst;
+    if (saved.audio !== null && !passiveSave && trackInfo.audio.some((a) => a.index === saved.audio)) {
       selectedAudio = saved.audio;
     }
     if (saved.subtitle !== null && (saved.subtitle === -1 || trackInfo.subtitles.some((s) => s.index === saved.subtitle))) {
       selectedSub = saved.subtitle;
     }
+    if (!party && trackInfo.preferredAudio !== void 0) selectedAudio = trackInfo.preferredAudio;
+    if (!party && trackInfo.preferredSub !== void 0) selectedSub = trackInfo.preferredSub;
     if (resumeFrom > 0) {
       lastGoodTime = resumeFrom;
       if (!party) showPlayerToast(`Resuming from ${formatPlayerTime(resumeFrom)}`, { ms: 3500 });
@@ -4471,7 +4642,7 @@ function hasMovieInfo(item) {
 function fetchMovieInfo(_0) {
   return __async(this, arguments, function* (item, { refresh = false } = {}) {
     if (!refresh && infoCache.has(item.id)) return infoCache.get(item.id);
-    const res = yield fetch(`/api/media/${item.id}/info`, refresh ? { method: "POST" } : void 0);
+    const res = yield fetch(item.infoUrl || `/api/media/${item.id}/info`, refresh && !item.infoUrl ? { method: "POST" } : void 0);
     if (!res.ok) throw new Error("Could not load details.");
     const data = yield res.json();
     infoCache.set(item.id, data);
@@ -4722,8 +4893,13 @@ function renderInfo(dlg, item, data) {
   dlg.querySelector(".info-topbar-title").textContent = title;
   dlg.querySelector(".info-tagline").textContent = data.tagline || "";
   const backdrop = dlg.querySelector(".info-backdrop");
-  if (data.hasBackdrop) {
-    backdrop.style.backgroundImage = `url("/backdrop/${item.id}")`;
+  if (item.ott) {
+    const url = data.backdropUrl || item.ott.poster;
+    backdrop.style.backgroundImage = url ? `url("${encodeURI(url)}")` : "";
+    dlg.classList.toggle("has-backdrop", Boolean(url));
+    dlg.classList.toggle("is-poster-hero", !data.backdropUrl && Boolean(url));
+  } else if (data.hasBackdrop) {
+    backdrop.style.backgroundImage = `url("/backdrop/${item.id}${item.thumbVersion ? `?v=${encodeURIComponent(item.thumbVersion)}` : ""}")`;
     dlg.classList.add("has-backdrop");
   } else {
     backdrop.style.backgroundImage = `url("/thumb/${item.id}")`;
@@ -4732,7 +4908,7 @@ function renderInfo(dlg, item, data) {
   const bits = [
     data.year || "",
     data.runtimeLabel || "",
-    data.certification || "",
+    certLabel(data.certification),
     audioLanguagesOf(item).join(", ")
   ].filter(Boolean);
   dlg.querySelector(".info-line").textContent = bits.join("  ·  ");
@@ -4774,7 +4950,8 @@ function renderInfo(dlg, item, data) {
     closeInfoSheet(dlg);
     if (!document.querySelector(".nf-player")) inlinePlayer(item);
   });
-  actions.append(play);
+  if (item.ott) actions.append(item.ott.button());
+  else actions.append(play);
   if (isLibraryVideo(item)) actions.append(myListButton(myListRefFor(item)));
   playSheetTrailer(dlg, data.trailer);
   if (canResume) {
@@ -4887,11 +5064,13 @@ function renderInfo(dlg, item, data) {
   addFact("Country", (data.countries || []).join(", "));
   addFact("Awards", data.awards || "");
   addFact("Box office", data.boxOffice || "");
-  addFact("File", item.name);
-  addFact("Size", fmt(item.size));
+  if (!item.ott) {
+    addFact("File", item.name);
+    addFact("Size", fmt(item.size));
+  }
   const admin = dlg.querySelector(".info-admin");
   admin.innerHTML = "";
-  if (permissions.rename) {
+  if (permissions.rename && !item.ott) {
     const renameBtn = document.createElement("button");
     renameBtn.type = "button";
     renameBtn.className = "info-secondary";
@@ -5132,7 +5311,7 @@ function renderSeries(dlg, group, data) {
   dlg.classList.add("has-backdrop");
   const years = info.year ? info.endYear && info.endYear !== info.year ? `${info.year}–${info.endYear}` : String(info.year) : "";
   const seasonsLabel = `${group.seasons.length} season${group.seasons.length === 1 ? "" : "s"}`;
-  dlg.querySelector(".info-line").textContent = [years, seasonsLabel, info.certification || ""].filter(Boolean).join("  ·  ");
+  dlg.querySelector(".info-line").textContent = [years, seasonsLabel, certLabel(info.certification)].filter(Boolean).join("  ·  ");
   const ratings = dlg.querySelector(".info-ratings");
   ratings.innerHTML = "";
   (info.ratings || []).forEach((r) => {
@@ -5830,13 +6009,115 @@ Type a new title, or clear the box to restore the original name.`, current);
     }
   });
 }
+function fetchViewers(ids) {
+  return __async(this, null, function* () {
+    try {
+      const r = yield fetch("/api/manage/viewers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids })
+      });
+      return r.ok ? yield r.json() : null;
+    } catch (e) {
+      return null;
+    }
+  });
+}
+function viewerAgo(iso) {
+  const days = Math.floor((Date.now() - Date.parse(iso)) / 864e5);
+  if (!(days >= 0)) return "";
+  return days === 0 ? "Today" : days === 1 ? "Yesterday" : `${days} days ago`;
+}
+function viewerNode(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text != null) n.textContent = text;
+  return n;
+}
+function viewerRow(v, kind, prefix) {
+  const li = viewerNode("li", "viewer-row");
+  const pc = !/@/.test(v.who);
+  const avatar = viewerNode("span", `viewer-avatar${pc ? " is-pc" : ""}`);
+  avatar.setAttribute("aria-hidden", "true");
+  if (pc) {
+    avatar.innerHTML = '<svg viewBox="0 0 20 20" width="15" height="15"><path fill="currentColor" d="M3 5.25A2.25 2.25 0 0 1 5.25 3h9.5A2.25 2.25 0 0 1 17 5.25v6.5A2.25 2.25 0 0 1 14.75 14H11v1.5h1.75a.75.75 0 0 1 0 1.5h-5.5a.75.75 0 0 1 0-1.5H9V14H5.25A2.25 2.25 0 0 1 3 11.75v-6.5Zm2.25-.75a.75.75 0 0 0-.75.75v6.5c0 .41.34.75.75.75h9.5a.75.75 0 0 0 .75-.75v-6.5a.75.75 0 0 0-.75-.75h-9.5Z"/></svg>';
+  } else {
+    avatar.textContent = v.who.replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase() || "?";
+  }
+  const text = viewerNode("span", "viewer-text");
+  const name = viewerNode("span", "viewer-name", v.who);
+  name.title = pc ? "The vault PC (superadmin), no email sign-in" : v.who;
+  const sub = viewerNode("span", "viewer-sub");
+  const at = formatPlayerTime(v.position);
+  sub.textContent = kind === "now" ? [prefix, v.device, v.state === "paused" ? `Paused at ${at}` : `At ${at}`].filter(Boolean).join(" · ") : [prefix, `Stopped at ${at}`, viewerAgo(v.updatedAt)].filter(Boolean).join(" · ");
+  text.append(name, sub);
+  const pct = v.duration ? Math.min(100, Math.max(2, v.position / v.duration * 100)) : 0;
+  const bar = viewerNode("span", "viewer-progress");
+  bar.setAttribute("aria-label", `${Math.round(pct)}% watched`);
+  const fill = viewerNode("span");
+  fill.style.width = `${pct}%`;
+  bar.append(fill);
+  li.append(avatar, text, bar);
+  return li;
+}
+function viewerGroupsNode(data, labelFor = () => "") {
+  const wrap = viewerNode("div", "viewer-groups");
+  const group = (kind, title, note) => {
+    const rows = data.items.flatMap((r) => r[kind].map((v) => viewerRow(v, kind, labelFor(r.id))));
+    if (!rows.length) return;
+    const g = viewerNode("section", `viewer-group is-${kind}`);
+    const head = viewerNode("div", "viewer-group-head");
+    head.append(viewerNode("span", "viewer-dot"), viewerNode("span", "viewer-group-title", `${title} · ${rows.length}`));
+    const list = viewerNode("ul", "viewer-list");
+    list.setAttribute("role", "list");
+    list.append(...rows);
+    g.append(head, list, viewerNode("p", "viewer-note", note));
+    wrap.append(g);
+  };
+  group("now", "Watching now", "Deleting stops their playback straight away.");
+  group("partway", "Partway through", "They lose their place and can’t finish it.");
+  if (!wrap.children.length) {
+    const ok = viewerNode("p", "viewer-clear");
+    ok.innerHTML = '<svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M10 2a8 8 0 1 0 0 16 8 8 0 0 0 0-16Zm3.53 6.03-4 4a.75.75 0 0 1-1.06 0l-2-2a.75.75 0 1 1 1.06-1.06L9 10.44l3.47-3.47a.75.75 0 1 1 1.06 1.06Z"/></svg>';
+    ok.append("Nobody is watching it or partway through.");
+    wrap.append(ok);
+  }
+  return wrap;
+}
+function confirmDeleteDialog(item, { isMovie, label }) {
+  const dlg = document.getElementById("delete-confirm");
+  if (!dlg || typeof dlg.showModal !== "function") {
+    return Promise.resolve(confirm(`Delete “${label}”? This cannot be undone.`));
+  }
+  const title = dlg.querySelector("#delete-confirm-title");
+  const body = dlg.querySelector(".delete-confirm-body");
+  const viewersBox = dlg.querySelector(".delete-confirm-viewers");
+  const go = dlg.querySelector(".delete-confirm-go");
+  title.textContent = `Delete “${label}”?`;
+  body.textContent = isMovie ? "The movie file is removed from the PC for everyone. This can’t be undone." : "This file is removed for everyone. This can’t be undone.";
+  go.textContent = isMovie ? "Delete movie" : "Delete";
+  go.disabled = true;
+  viewersBox.replaceChildren(viewerNode("p", "viewer-checking", "Checking who’s watching…"));
+  const token = confirmDeleteDialog.token = (confirmDeleteDialog.token || 0) + 1;
+  fetchViewers([item.id]).then((data) => {
+    if (token !== confirmDeleteDialog.token || !dlg.open) return;
+    viewersBox.replaceChildren(data ? viewerGroupsNode(data) : viewerNode("p", "viewer-checking", "Couldn’t check who’s watching."));
+    if (data == null ? void 0 : data.watchingNow) go.textContent = "Delete anyway";
+    go.disabled = false;
+  });
+  dlg.returnValue = "";
+  dlg.showModal();
+  dlg.querySelector(".delete-confirm-cancel").focus();
+  return new Promise((resolve) => {
+    dlg.addEventListener("close", () => resolve(dlg.returnValue === "delete"), { once: true });
+  });
+}
 function deleteMediaItem(item) {
   return __async(this, null, function* () {
     const isMovie = item.source === "folder";
     if (!permissions.delete || isMovie && !isAdmin) return;
     const label = displayTitle(item) || item.name || "this item";
-    const ok = confirm(isMovie ? `Delete the movie “${label}”? This removes the actual file from the PC folder and cannot be undone.` : `Delete “${label}”? This cannot be undone.`);
-    if (!ok) return;
+    if (!(yield confirmDeleteDialog(item, { isMovie, label }))) return;
     try {
       const r = yield fetch(`/api/media/${item.id}`, { method: "DELETE" });
       const body = yield r.json().catch(() => ({}));
@@ -6345,7 +6626,8 @@ function renderPendingFiles() {
   }
   fileList.hidden = false;
   fileList.innerHTML = pendingFiles.map((file, i) => `
-    <li>
+    <li data-i="${i}">
+      <span class="file-list-bar" aria-hidden="true"></span>
       <span class="file-list-name" title="${escapeHtml(file.name)}">${escapeHtml(file.name)}</span>
       <span class="file-list-size">${fmt(file.size)}</span>
       <button type="button" class="file-list-remove" data-i="${i}" aria-label="Remove ${escapeHtml(file.name)}">×</button>
@@ -6418,16 +6700,122 @@ function createAlbumFromInput() {
     }
   });
 }
-function uploadOne(file, albumId) {
+const UPLOAD_MAX_RETRIES = 40;
+const uploadSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+class UploadHttpError extends Error {
+  constructor(message, statusCode, body) {
+    super(message);
+    this.statusCode = statusCode;
+    this.body = body || {};
+  }
+}
+function uploadJson(url, opts) {
   return __async(this, null, function* () {
-    const fd = new FormData();
-    fd.append("file", file, file.name);
-    if (albumId) fd.append("albumId", albumId);
-    const r = yield fetch("/api/media", { method: "POST", body: fd });
+    const r = yield fetch(url, opts);
     const body = yield r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(body.error || `Failed: ${file.name}`);
+    if (!r.ok) throw new UploadHttpError(body.error || `Upload failed (${r.status})`, r.status, body);
     return body;
   });
+}
+function waitForUploadNetwork() {
+  if (document.visibilityState === "visible" && navigator.onLine !== false) return Promise.resolve();
+  return new Promise((resolve) => {
+    const check = () => {
+      if (document.visibilityState === "visible" && navigator.onLine !== false) {
+        document.removeEventListener("visibilitychange", check);
+        window.removeEventListener("online", check);
+        resolve();
+      }
+    };
+    document.addEventListener("visibilitychange", check);
+    window.addEventListener("online", check);
+  });
+}
+const retryableUpload = (err) => !(err instanceof UploadHttpError) || err.statusCode === 409 || err.statusCode >= 500 && err.statusCode !== 507;
+function uploadOne(file, albumId, onProgress = () => {
+}) {
+  return __async(this, null, function* () {
+    const fingerprint = `${file.name}|${file.size}|${file.lastModified || 0}`;
+    let session = null;
+    let offset = 0;
+    let failures = 0;
+    for (; ; ) {
+      try {
+        yield waitForUploadNetwork();
+        if (!session) {
+          session = yield uploadJson("/api/uploads", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: file.name, size: file.size, type: file.type, albumId, fingerprint })
+          });
+          offset = session.received || 0;
+        }
+        onProgress(offset / file.size);
+        while (offset < file.size) {
+          const end = Math.min(file.size, offset + (session.chunkSize || 8 * 1024 * 1024));
+          const chunk = yield file.slice(offset, end).arrayBuffer();
+          const res = yield uploadJson(`/api/uploads/${session.uploadId}?offset=${offset}`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/octet-stream" },
+            body: chunk
+          });
+          offset = res.received;
+          failures = 0;
+          onProgress(offset / file.size);
+        }
+        return yield uploadJson(`/api/uploads/${session.uploadId}/complete`, { method: "POST" });
+      } catch (err) {
+        if (err instanceof UploadHttpError && err.statusCode === 404 && session) session = null;
+        else if (!retryableUpload(err)) throw err;
+        failures += 1;
+        if (failures > UPLOAD_MAX_RETRIES) throw new Error(`${file.name}: connection kept failing. Tap Upload to resume.`);
+        if (err instanceof UploadHttpError && typeof err.body.received === "number") offset = err.body.received;
+        else if (session) {
+          try {
+            offset = (yield uploadJson(`/api/uploads/${session.uploadId}`)).received;
+          } catch (e) {
+          }
+        }
+        yield uploadSleep(Math.min(3e4, 1e3 * __pow(2, Math.min(failures - 1, 5))));
+      }
+    }
+  });
+}
+let uploadWakeLock = null;
+function holdUploadWakeLock(on) {
+  return __async(this, null, function* () {
+    try {
+      if (on && !uploadWakeLock && navigator.wakeLock) {
+        uploadWakeLock = yield navigator.wakeLock.request("screen");
+        uploadWakeLock.addEventListener("release", () => {
+          uploadWakeLock = null;
+        });
+      } else if (!on && uploadWakeLock) {
+        yield uploadWakeLock.release();
+        uploadWakeLock = null;
+      }
+    } catch (e) {
+    }
+  });
+}
+let uploadsRunning = false;
+window.addEventListener("beforeunload", (e) => {
+  if (!uploadsRunning) return;
+  e.preventDefault();
+  e.returnValue = "";
+});
+document.addEventListener("visibilitychange", () => {
+  if (uploadsRunning && document.visibilityState === "visible") holdUploadWakeLock(true);
+});
+function setFileProgress(index, fraction, state) {
+  const li = fileList.querySelector(`li[data-i="${index}"]`);
+  if (!li) return;
+  const bar = li.querySelector(".file-list-bar");
+  if (bar) bar.style.width = `${Math.round(Math.max(0, Math.min(1, fraction)) * 100)}%`;
+  const size = li.querySelector(".file-list-size");
+  if (size && state) size.textContent = state;
+  li.classList.toggle("is-done", state === "Done");
+  li.classList.toggle("is-failed", state === "Failed");
 }
 function runUploads() {
   return __async(this, null, function* () {
@@ -6444,25 +6832,43 @@ function runUploads() {
     uploadBtn.disabled = true;
     browseFile.disabled = true;
     createAlbumBtn.disabled = true;
+    uploadsRunning = true;
+    holdUploadWakeLock(true);
+    fileList.querySelectorAll(".file-list-remove").forEach((b) => {
+      b.hidden = true;
+    });
+    const totalBytes = files.reduce((sum, f) => sum + f.size, 0) || 1;
+    let doneBytes = 0;
     let done = 0;
     let failed = 0;
+    const failedFiles = [];
     try {
-      for (const file of files) {
+      for (const [i, file] of files.entries()) {
         done += 1;
         uploadBtn.textContent = `Uploading ${done}/${files.length}…`;
-        setStatus(status, `Uploading ${file.name} (${done}/${files.length})…`);
+        setFileProgress(i, 0, "0%");
         try {
-          yield uploadOne(file, albumId);
+          yield uploadOne(file, albumId, (f) => {
+            const pct = Math.round((doneBytes + f * file.size) / totalBytes * 100);
+            setFileProgress(i, f, `${Math.round(f * 100)}%`);
+            setStatus(status, `Uploading ${done}/${files.length} · ${pct}% — keep this screen open`);
+          });
+          setFileProgress(i, 1, "Done");
         } catch (err) {
           failed += 1;
+          failedFiles.push(file);
+          setFileProgress(i, 0, "Failed");
           setStatus(status, err.message || `Failed: ${file.name}`, "error");
         }
+        doneBytes += file.size;
       }
-      pendingFiles = [];
+      pendingFiles = failedFiles;
       fileInput.value = "";
-      renderPendingFiles();
-      yield loadAlbums();
-      yield load();
+      if (!failed) renderPendingFiles();
+      yield loadAlbums().catch(() => {
+      });
+      yield load().catch(() => {
+      });
       if (albumId) {
         activeAlbum = albumId;
         storageSet(ALBUM_KEY, albumId);
@@ -6474,13 +6880,16 @@ function runUploads() {
         suppressUpdateUntil = Date.now() + 15e3;
         setTimeout(closeUploadSheet, 700);
       } else {
-        setStatus(status, `Finished with ${failed} error${failed === 1 ? "" : "s"}.`, "error");
+        renderPendingFiles();
+        setStatus(status, `${failed} file${failed === 1 ? "" : "s"} didn't finish — tap Upload to resume.`, "error");
       }
     } finally {
+      uploadsRunning = false;
+      holdUploadWakeLock(false);
       uploadBtn.textContent = "Upload";
       browseFile.disabled = false;
       createAlbumBtn.disabled = false;
-      syncUploadReady();
+      uploadBtn.disabled = !pendingFiles.length || !selectedAlbumId;
     }
   });
 }
@@ -6496,7 +6905,12 @@ function bindUploadSheet() {
   uploadSheet.addEventListener("click", (e) => {
     if (e.target === uploadSheet) closeUploadSheet();
   });
-  browseFile.addEventListener("click", () => fileInput.click());
+  browseFile.addEventListener("click", () => {
+    if (/iPhone|iPad|iPod/.test(navigator.userAgent) || navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1) {
+      setStatus(status, "After tapping ✓, iPhone needs a moment to prepare videos — keep this screen open.");
+    }
+    fileInput.click();
+  });
   fileInput.addEventListener("change", () => {
     const next = Array.from(fileInput.files || []);
     if (!next.length) return;
@@ -6781,6 +7195,11 @@ const REQUEST_STATUS_META = {
   added: { label: "Added", chip: "is-added" },
   declined: { label: "Not possible", chip: "is-declined" }
 };
+const REQUEST_QUICK_REPLIES = [
+  { label: "Already there", status: "added", text: "It's already in Cinewave — search for it in the library." },
+  { label: "Not out yet", status: "pending", text: "No good copy is out yet — I'll add it once there is." },
+  { label: "Not possible", status: "declined", text: "Not possible right now." }
+];
 function requestFacts(r) {
   return [r.year, r.language].filter(Boolean).join(" · ");
 }
@@ -6879,15 +7298,22 @@ function presenceIsWatching() {
 function presencePing(force = false) {
   if (document.hidden) return;
   const now = Date.now();
-  if (!force && now - presenceLastPing < PRESENCE_PING_MS - 500) return;
+  const every = typeof window.__cwPlayerReport === "function" ? PRESENCE_PING_MS / 2 : PRESENCE_PING_MS;
+  if (!force && now - presenceLastPing < every - 500) return;
   const engaged = now - presenceLastInteraction < PRESENCE_INTERACTION_WINDOW_MS;
   const watching = presenceIsWatching();
-  if (!engaged && !watching) return;
+  let player = null;
+  try {
+    player = typeof window.__cwPlayerReport === "function" ? window.__cwPlayerReport() : null;
+  } catch (e) {
+    player = null;
+  }
+  if (!engaged && !watching && !player) return;
   presenceLastPing = now;
   fetch("/api/presence/ping", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ engaged, watching }),
+    body: JSON.stringify({ engaged, watching, player }),
     keepalive: true
   }).catch(() => {
   });
@@ -6916,7 +7342,7 @@ function presenceLeave() {
     mark();
   }, { passive: true, capture: true });
   document.addEventListener("play", mark, true);
-  setInterval(() => presencePing(), PRESENCE_PING_MS);
+  setInterval(() => presencePing(), PRESENCE_PING_MS / 2);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) presenceLeave();
     else presencePing(true);
@@ -6925,43 +7351,17 @@ function presenceLeave() {
 })();
 const insightsSheet = document.querySelector("#insights-sheet");
 const insightsBtn = document.querySelector("#insights-btn");
-const insightsLockForm = document.querySelector("#insights-lock");
-const insightsCode = document.querySelector("#insights-code");
-const insightsPasskey = document.querySelector("#insights-passkey");
-const insightsUnlockBtn = document.querySelector("#insights-unlock");
-const insightsLockStatus = document.querySelector("#insights-lock-status");
 const insightsPanel = document.querySelector("#insights-panel");
 const insightsList = document.querySelector("#insights-list");
 const insightsEmpty = document.querySelector("#insights-empty");
 const insightsStatus = document.querySelector("#insights-status");
 const insightsUpdated = document.querySelector("#insights-updated");
-const INSIGHTS_UNLOCK_KEY = "cinewave.insights.unlock";
-const INSIGHTS_PASSKEY_LENGTH = 4;
 const INSIGHTS_REFRESH_MS = 5e3;
 let insightsRefreshTimer = null;
-let insightsCooldownTimer = null;
 let insightsLoading = false;
-function insightsUnlockToken() {
-  try {
-    const raw = sessionStorage.getItem(INSIGHTS_UNLOCK_KEY);
-    if (!raw) return "";
-    const rec = JSON.parse(raw);
-    if (!(rec == null ? void 0 : rec.token) || !(Number(rec.exp) > Date.now() + 5e3)) {
-      sessionStorage.removeItem(INSIGHTS_UNLOCK_KEY);
-      return "";
-    }
-    return String(rec.token);
-  } catch (e) {
-    return "";
-  }
-}
-function insightsStoreUnlock(token, exp) {
-  try {
-    if (token) sessionStorage.setItem(INSIGHTS_UNLOCK_KEY, JSON.stringify({ token, exp }));
-    else sessionStorage.removeItem(INSIGHTS_UNLOCK_KEY);
-  } catch (e) {
-  }
-}
+let insightsView = "now";
+let insightsData = null;
+const insightsOpenPeople = /* @__PURE__ */ new Set();
 function formatDuration(ms) {
   const totalSec = Math.max(0, Math.round((Number(ms) || 0) / 1e3));
   const minutes = Math.floor(totalSec / 60);
@@ -7002,6 +7402,79 @@ function formatRelative(ms, now) {
   }
 }
 const INSIGHTS_ROLE_LABEL = { superadmin: "Superadmin", admin: "Admin", guest: "Guest" };
+const INSIGHTS_MODE_LABEL = { package: "Packaged stream", transcode: "Live transcode", direct: "Direct play", download: "Download" };
+const INSIGHTS_MODE_HINT = {
+  package: "Pre-encoded adaptive stream: lightest on the PC",
+  transcode: "Encoded live on the GPU while watching",
+  direct: "Original file sent as is",
+  download: "Saving the file to a device"
+};
+const INSIGHTS_FORM_LABEL = { phone: "Phone", tablet: "Tablet", desktop: "Computer", tv: "TV" };
+const INSIGHTS_FORM_ICON = {
+  phone: '<path fill="currentColor" d="M6.75 2A1.75 1.75 0 0 0 5 3.75v12.5c0 .97.78 1.75 1.75 1.75h6.5A1.75 1.75 0 0 0 15 16.25V3.75A1.75 1.75 0 0 0 13.25 2h-6.5Zm-.25 1.75a.25.25 0 0 1 .25-.25h6.5a.25.25 0 0 1 .25.25v12.5a.25.25 0 0 1-.25.25h-6.5a.25.25 0 0 1-.25-.25V3.75ZM8.75 14a.75.75 0 0 0 0 1.5h2.5a.75.75 0 0 0 0-1.5h-2.5Z"/>',
+  tablet: '<path fill="currentColor" d="M4.75 2A1.75 1.75 0 0 0 3 3.75v12.5c0 .97.78 1.75 1.75 1.75h10.5A1.75 1.75 0 0 0 17 16.25V3.75A1.75 1.75 0 0 0 15.25 2H4.75ZM4.5 3.75a.25.25 0 0 1 .25-.25h10.5a.25.25 0 0 1 .25.25v12.5a.25.25 0 0 1-.25.25H4.75a.25.25 0 0 1-.25-.25V3.75ZM8.75 14a.75.75 0 0 0 0 1.5h2.5a.75.75 0 0 0 0-1.5h-2.5Z"/>',
+  desktop: '<path fill="currentColor" d="M3.75 3A1.75 1.75 0 0 0 2 4.75v8.5c0 .97.78 1.75 1.75 1.75h4.5v1.5H6.5a.75.75 0 0 0 0 1.5h7a.75.75 0 0 0 0-1.5h-1.75V15h4.5A1.75 1.75 0 0 0 18 13.25v-8.5A1.75 1.75 0 0 0 16.25 3H3.75Zm-.25 1.75a.25.25 0 0 1 .25-.25h12.5a.25.25 0 0 1 .25.25v8.5a.25.25 0 0 1-.25.25H3.75a.25.25 0 0 1-.25-.25v-8.5Z"/>',
+  tv: '<path fill="currentColor" d="M6.47 2.22a.75.75 0 0 1 1.06 0L10 4.69l2.47-2.47a.75.75 0 1 1 1.06 1.06L11.81 5h4.44c.97 0 1.75.78 1.75 1.75v8.5A1.75 1.75 0 0 1 16.25 17H3.75A1.75 1.75 0 0 1 2 15.25v-8.5C2 5.78 2.78 5 3.75 5h4.44L6.47 3.28a.75.75 0 0 1 0-1.06ZM3.75 6.5a.25.25 0 0 0-.25.25v8.5c0 .14.11.25.25.25h12.5a.25.25 0 0 0 .25-.25v-8.5a.25.25 0 0 0-.25-.25H3.75Z"/>'
+};
+function insightsIcon(form) {
+  return `<svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">${INSIGHTS_FORM_ICON[form] || INSIGHTS_FORM_ICON.desktop}</svg>`;
+}
+function formatMbps(bps) {
+  const n = Number(bps) || 0;
+  if (n <= 0) return "0 Mbps";
+  if (n < 1e6) return `${Math.max(1, Math.round(n / 1e3))} kbps`;
+  return `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} Mbps`;
+}
+function formatBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let v = n / 1024;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i += 1;
+  }
+  return `${v.toFixed(v < 10 ? 1 : 0)} ${units[i]}`;
+}
+function formatMediaTime(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor(s % 3600 / 60);
+  const ss = String(s % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
+}
+function formatUptime(sec) {
+  return formatDuration((Number(sec) || 0) * 1e3);
+}
+let countryNames = null;
+function countryName(code) {
+  const c = String(code || "").toUpperCase();
+  if (!/^[A-Z]{2}$/.test(c) || c === "XX" || c === "T1") return "";
+  try {
+    countryNames = countryNames || new Intl.DisplayNames([], { type: "region" });
+    return countryNames.of(c) || c;
+  } catch (e) {
+    return c;
+  }
+}
+function qualityLabel(height) {
+  const h = Number(height) || 0;
+  if (!h) return "";
+  if (h >= 2e3) return "4K";
+  if (h >= 1300) return "1440p";
+  if (h >= 1e3) return "1080p";
+  if (h >= 700) return "720p";
+  return `${h}p`;
+}
+function personName(u) {
+  return (u == null ? void 0 : u.email) || (u == null ? void 0 : u.ip) || "Unknown";
+}
+function whereLabel(d, { skipIp = "" } = {}) {
+  if (!d) return "";
+  const net = d.lan ? "Home network" : countryName(d.country) || "Internet";
+  return [net, d.ip && d.ip !== skipIp ? d.ip : ""].filter(Boolean).join(" · ");
+}
 function insightsUserLine(u, now) {
   const parts = [];
   if (u.status === "active") {
@@ -7014,80 +7487,390 @@ function insightsUserLine(u, now) {
   }
   return parts.join(" · ");
 }
-function renderInsights(data) {
+function insightsBars(rows, { valueOf, labelOf, tipOf, tickEvery = 1, compact = false, floor = 1 }) {
+  const max = Math.max(floor, ...rows.map(valueOf));
+  const bars = rows.map((r, i) => {
+    const v = valueOf(r);
+    const pct = v > 0 ? Math.max(3, v / max * 100) : 0;
+    const tick = i % tickEvery === 0 || i === rows.length - 1 ? escapeHtml(labelOf(r)) : "";
+    return `<div class="ins-bar" tabindex="0" data-tip="${escapeHtml(tipOf(r))}" aria-label="${escapeHtml(tipOf(r))}">
+        <span class="ins-bar-track"><span class="ins-bar-fill${v > 0 ? "" : " is-zero"}" style="height:${pct.toFixed(1)}%"></span></span>
+        <small>${tick}</small>
+      </div>`;
+  }).join("");
+  return `<div class="ins-bars${compact ? " is-compact" : ""}" role="img">${bars}</div>`;
+}
+function insightsRank(rows, { total }) {
+  if (!rows.length) return '<p class="insights-empty">No plays in the last 7 days.</p>';
+  const max = Math.max(1, ...rows.map((r) => r.value));
+  return `<ul class="ins-rank" role="list">${rows.map((r) => `
+      <li>
+        <span class="ins-rank-label">${r.icon || ""}${escapeHtml(r.label)}</span>
+        <span class="ins-rank-bar"><i style="width:${Math.max(2, r.value / max * 100).toFixed(1)}%"></i></span>
+        <span class="ins-rank-value">${escapeHtml(r.text)}${total ? ` <small>${Math.round(r.value / total * 100)}%</small>` : ""}</span>
+      </li>`).join("")}</ul>`;
+}
+function dayLabel(dk, { short = false } = {}) {
+  const [y, m, d] = String(dk).split("-").map(Number);
+  const date = new Date(y, (m || 1) - 1, d || 1);
+  try {
+    return short ? date.toLocaleDateString([], { day: "numeric" }) : date.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+  } catch (e) {
+    return dk;
+  }
+}
+function renderInsightsSummary(data) {
   var _a2;
-  if (!insightsList || !data) return;
+  const box = document.querySelector("#insights-summary");
+  if (!box) return;
+  const c = data.counts || {};
+  const sv = data.server || {};
+  const today = (((_a2 = data.stats) == null ? void 0 : _a2.daily) || []).slice(-1)[0] || {};
+  const tiles = [
+    { value: c.streams || 0, label: c.downloads ? `Streaming · ${c.downloads} downloading` : "Streaming now", live: (c.streams || 0) > 0 },
+    { value: c.active || 0, label: `Using now · ${(c.active || 0) + (c.idle || 0)} online` },
+    { value: formatMbps(sv.bandwidth), label: "Upload now" },
+    { value: formatDuration(today.watchMs || 0), label: `Watched today · ${today.plays || 0} plays` }
+  ];
+  box.innerHTML = tiles.map((t) => `
+    <div class="insights-stat${t.live ? " is-active" : ""}"><strong>${escapeHtml(String(t.value))}</strong><span>${escapeHtml(t.label)}</span></div>`).join("");
+}
+function renderInsightsStreams(data) {
+  const box = document.querySelector("#insights-streams");
+  const note = document.querySelector("#insights-stream-note");
+  if (!box) return;
+  const streams = Array.isArray(data.streams) ? data.streams : [];
+  if (note) note.textContent = streams.length ? `${streams.length} active` : "";
+  if (!streams.length) {
+    box.innerHTML = '<p class="insights-empty insights-empty-card">Nothing is playing right now.</p>';
+    return;
+  }
+  box.innerHTML = streams.map((st) => {
+    const pct = st.duration > 0 ? Math.min(100, st.position / st.duration * 100) : 0;
+    const d = st.device || {};
+    const q = qualityLabel(st.height);
+    const stateLabel = { playing: "Playing", paused: "Paused", buffering: "Buffering", downloading: "Downloading" }[st.state] || st.state;
+    const who = st.email || d.ip || "Someone";
+    const chips = [
+      [INSIGHTS_MODE_LABEL[st.mode] || st.mode, INSIGHTS_MODE_HINT[st.mode] || "", `is-${st.mode}`],
+      q ? [q + (st.width ? ` · ${st.width}×${st.height}` : ""), "Picture being shown", ""] : null,
+      st.bitrate ? [formatMbps(st.bitrate), "Stream bitrate", ""] : null,
+      [`↑ ${formatMbps(st.bandwidth)}`, "Upload to this device right now", ""],
+      st.speed && st.speed !== 1 ? [`${st.speed}×`, "Playback speed", ""] : null,
+      st.audio ? [`🔊 ${st.audio}`, "Audio track", ""] : null,
+      st.subtitle ? [`CC ${st.subtitle}`, "Subtitles", ""] : null,
+      st.buffer ? [`${st.buffer}s buffered`, "Seconds loaded ahead", ""] : null,
+      st.dropped > 50 ? [`${st.dropped} dropped frames`, "Frames the device could not show in time", "is-warn"] : null
+    ].filter(Boolean);
+    const thumb = `/thumb/${encodeURIComponent(st.itemId)}${st.thumbVersion ? `?v=${encodeURIComponent(st.thumbVersion)}` : ""}`;
+    return `
+      <article class="ins-stream is-${escapeHtml(st.state)}">
+        <img class="ins-stream-thumb" src="${thumb}" alt="">
+        <div class="ins-stream-main">
+          <div class="ins-stream-top">
+            <div class="ins-stream-title">
+              <strong>${escapeHtml(st.title)}</strong>
+              <small>${escapeHtml([st.episode, st.year].filter(Boolean).join(" · "))}</small>
+            </div>
+            <span class="ins-state is-${escapeHtml(st.state)}">${escapeHtml(stateLabel)}</span>
+          </div>
+          <div class="ins-stream-who">
+            <span class="ins-who-name">${escapeHtml(who)}${st.me ? ' <em class="insights-user-you">you</em>' : ""}</span>
+            <span class="ins-who-device">${insightsIcon(d.form)} ${escapeHtml(d.label || "")}</span>
+            <span class="ins-who-where">${escapeHtml(whereLabel(d, { skipIp: who }))}</span>
+          </div>
+          ${st.mode === "download" ? `<div class="ins-progress-row"><span>${escapeHtml(formatBytes(st.bytes))} sent</span><span>started ${escapeHtml(formatRelative(st.startedAt, data.now))}</span></div>` : `<div class="ins-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(pct)}"><i style="width:${pct.toFixed(2)}%"></i></div>
+               <div class="ins-progress-row"><span>${escapeHtml(formatMediaTime(st.position))} / ${escapeHtml(formatMediaTime(st.duration))}</span><span>${Math.round(pct)}% · watched ${escapeHtml(formatDuration(st.watchMs))}</span></div>`}
+          <div class="ins-chips">${chips.map(([t, tip, cls]) => `<span class="ins-chip ${cls}" title="${escapeHtml(tip)}">${escapeHtml(t)}</span>`).join("")}</div>
+        </div>
+      </article>`;
+  }).join("");
+}
+function renderInsightsServer(data) {
+  const box = document.querySelector("#insights-server");
+  if (!box) return;
+  const sv = data.server || {};
+  const c = data.counts || {};
+  const memPct = sv.memTotal ? Math.round(sv.memUsed / sv.memTotal * 100) : 0;
+  const meter = (pct) => `<span class="ins-meter${pct >= 85 ? " is-hot" : ""}"><i style="width:${Math.min(100, Math.max(0, pct))}%"></i></span>`;
+  const p = sv.pipeline;
+  const rows = [
+    { label: "CPU", value: sv.cpu == null ? "…" : `${sv.cpu}%`, extra: sv.cpu == null ? "" : meter(sv.cpu) },
+    { label: "Memory", value: `${formatBytes(sv.memUsed)} of ${formatBytes(sv.memTotal)}`, extra: meter(memPct) },
+    sv.disk ? {
+      label: "Library disk",
+      value: `${formatBytes(sv.disk.free)} free of ${formatBytes(sv.disk.total)}`,
+      extra: meter(sv.disk.total ? (sv.disk.total - sv.disk.free) / sv.disk.total * 100 : 0)
+    } : null,
+    { label: "Live transcodes", value: `${c.transcodes || 0} of ${sv.transcodeSlots || 0} slots`, extra: meter(sv.transcodeSlots ? (c.transcodes || 0) / sv.transcodeSlots * 100 : 0) },
+    { label: "Upload now", value: formatMbps(sv.bandwidth) },
+    p ? {
+      label: "Encode queue",
+      value: p.encoding.length ? p.encoding.map((j) => `${j.name} ${Math.round(j.progress)}%`).join(", ") + (p.queued ? ` · ${p.queued} waiting` : "") : p.queued ? `${p.queued} waiting` : "Idle"
+    } : null,
+    p ? { label: "Library streams", value: `${p.ready} ready${p.failed ? ` · ${p.failed} failed` : ""}` } : null,
+    { label: "Cinewave up for", value: `${formatUptime(sv.uptime)} · PC up ${formatUptime(sv.hostUptime)}` }
+  ].filter(Boolean);
+  box.innerHTML = rows.map((r) => `
+    <div class="ins-server-row"><span>${escapeHtml(r.label)}</span><strong>${escapeHtml(r.value)}</strong>${r.extra || ""}</div>`).join("");
+}
+function renderInsightsPeople(data) {
+  if (!insightsList) return;
   const now = Number(data.now) || Date.now();
   const users = Array.isArray(data.users) ? data.users : [];
-  const counts = data.counts || {};
-  const setCount = (id, n) => {
-    const el = document.querySelector(id);
-    if (el) el.textContent = String(Number(n) || 0);
-  };
-  setCount("#insights-active-count", counts.active);
-  setCount("#insights-online-count", (Number(counts.active) || 0) + (Number(counts.idle) || 0));
-  setCount("#insights-total-count", (_a2 = counts.total) != null ? _a2 : users.length);
   insightsList.innerHTML = users.map((u) => {
-    const name = u.email || u.ip || "Unknown";
+    var _a2;
+    const name = personName(u);
     const role = INSIGHTS_ROLE_LABEL[u.role] || (u.role ? "Member" : "No longer allowed");
     const statusLabel = u.status === "active" ? "Using now" : u.status === "idle" ? "Tab open, not using" : "Offline";
-    const tooltip = [
-      `All time: ${formatDuration(u.totalMs)} over ${u.runs || 0} session${u.runs === 1 ? "" : "s"}`,
-      u.firstSeen ? `First seen ${formatRelative(u.firstSeen, now)}` : "",
-      u.email && u.ip ? `Last address ${u.ip}` : ""
-    ].filter(Boolean).join("\n");
+    const open = insightsOpenPeople.has(u.key);
+    const avg = u.runs ? u.totalMs / u.runs : 0;
+    const facts = [
+      ["Watched this week", formatDuration(u.weekWatchMs)],
+      ["Watched in total", formatDuration(u.watchMs)],
+      ["Time in Cinewave", `${formatDuration(u.totalMs)} · ${u.runs || 0} visits`],
+      ["Average visit", formatDuration(avg)],
+      ["Titles watched", String(u.titles || 0)],
+      ["Data today", formatBytes(u.bytesToday)],
+      ["Data this week", formatBytes(u.bytesWeek)],
+      ["Data in total", formatBytes(u.bytesTotal)],
+      ["First seen", formatRelative(u.firstSeen, now)],
+      ["Last address", u.ip || "—"]
+    ];
+    const devices = (u.devices || []).map((d) => `
+      <li>${insightsIcon(d.form)}<span><strong>${escapeHtml(d.label)}</strong><small>${escapeHtml([whereLabel(d), formatRelative(d.lastSeen, now)].filter(Boolean).join(" · "))}</small></span></li>`).join("");
+    const recent = (u.recent || []).map((r) => {
+      const pct = r.duration > 0 ? Math.round(r.position / r.duration * 100) : 0;
+      return `<li><span><strong>${escapeHtml(r.title)}${r.episode ? ` · ${escapeHtml(r.episode)}` : ""}</strong><small>${escapeHtml([formatRelative(r.end, now), r.device, INSIGHTS_MODE_LABEL[r.mode]].filter(Boolean).join(" · "))}</small></span><em>${escapeHtml(r.mode === "download" ? "Download" : `${formatDuration(r.watchMs)}${pct ? ` · ${pct}%` : ""}`)}</em></li>`;
+    }).join("");
+    const spark = insightsBars(u.daily || [], {
+      valueOf: (r) => r.watchMs,
+      labelOf: (r) => dayLabel(r.day, { short: true }),
+      tipOf: (r) => `${dayLabel(r.day)}: ${formatDuration(r.watchMs)} watched`,
+      tickEvery: 13,
+      compact: true,
+      floor: 30 * 6e4
+    });
     return `
-      <li class="insights-user is-${escapeHtml(u.status)}" title="${escapeHtml(tooltip)}">
-        <span class="insights-dot" role="img" aria-label="${statusLabel}"></span>
-        <div class="insights-user-main">
-          <strong class="insights-user-name">
-            <span class="insights-user-email">${escapeHtml(name)}</span>
-            ${u.me ? '<em class="insights-user-you">you</em>' : ""}
-          </strong>
-          <small class="insights-user-meta">${escapeHtml(role)} · ${escapeHtml(insightsUserLine(u, now))}</small>
-        </div>
-        <div class="insights-user-time">
-          <strong>${escapeHtml(formatDuration(u.todayMs))} today</strong>
-          <small>${escapeHtml(formatDuration(u.totalMs))} in total</small>
+      <li class="insights-user is-${escapeHtml(u.status)}${open ? " is-open" : ""}" data-key="${escapeHtml(u.key)}">
+        <button type="button" class="insights-user-row" aria-expanded="${open}">
+          <span class="insights-dot" role="img" aria-label="${statusLabel}"></span>
+          <span class="insights-user-main">
+            <strong class="insights-user-name">
+              <span class="insights-user-email">${escapeHtml(name)}</span>
+              ${u.me ? '<em class="insights-user-you">you</em>' : ""}
+            </strong>
+            <small class="insights-user-meta">${escapeHtml(role)} · ${escapeHtml(insightsUserLine(u, now))}${((_a2 = u.devices) == null ? void 0 : _a2[0]) ? ` · ${escapeHtml(u.devices[0].label)}` : ""}</small>
+          </span>
+          <span class="insights-user-time">
+            <strong>${escapeHtml(formatDuration(u.todayMs))} today</strong>
+            <small>${escapeHtml(formatDuration(u.totalMs))} in total</small>
+          </span>
+          <svg class="insights-chevron" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M5.22 7.72a.75.75 0 0 1 1.06 0L10 11.44l3.72-3.72a.75.75 0 1 1 1.06 1.06l-4.25 4.25a.75.75 0 0 1-1.06 0L5.22 8.78a.75.75 0 0 1 0-1.06Z"/></svg>
+        </button>
+        <div class="insights-user-detail"${open ? "" : " hidden"}>
+          <dl class="ins-facts">${facts.map(([k, v]) => `<div><dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd></div>`).join("")}</dl>
+          <div class="ins-detail-cols">
+            <section><h4>Watching, last 14 days</h4>${spark}</section>
+            <section><h4>Devices</h4>${devices ? `<ul class="ins-devices" role="list">${devices}</ul>` : '<p class="insights-empty">No devices yet.</p>'}</section>
+          </div>
+          <section><h4>Recently watched</h4>${recent ? `<ul class="ins-recent" role="list">${recent}</ul>` : '<p class="insights-empty">Nothing watched since tracking began.</p>'}</section>
         </div>
       </li>`;
   }).join("");
   if (insightsEmpty) insightsEmpty.hidden = users.length > 0;
-  if (insightsUpdated) insightsUpdated.textContent = `Live · refreshes every ${Math.round(INSIGHTS_REFRESH_MS / 1e3)}s · ${(/* @__PURE__ */ new Date()).toLocaleTimeString()}`;
 }
-function insightsShowLock({ message = "", kind = "" } = {}) {
-  stopInsightsRefresh();
-  if (insightsPanel) insightsPanel.hidden = true;
-  if (insightsLockForm) insightsLockForm.hidden = false;
-  if (insightsLockStatus) setStatus(insightsLockStatus, message, kind);
-  insightsSetPasskey("");
-  if (insightsSheet == null ? void 0 : insightsSheet.open) requestAnimationFrame(() => insightsPasskey == null ? void 0 : insightsPasskey.focus());
+function renderInsightsStats(data) {
+  const box = document.querySelector("#insights-stats");
+  if (!box) return;
+  const st = data.stats || {};
+  const daily = st.daily || [];
+  const today = daily[daily.length - 1] || {};
+  const tiles = [
+    [formatDuration(st.weekWatchMs), "Watched, last 7 days"],
+    [String(st.weekPlays || 0), "Plays, last 7 days"],
+    [String(today.peak || 0), "Most streams at once today"],
+    [formatBytes(today.bytes), "Data sent today"]
+  ];
+  const watchTotal = (st.forms || []).reduce((s, r) => s + r.watchMs, 0);
+  const modeTotal = (st.modes || []).reduce((s, r) => s + r.watchMs, 0);
+  const top = (st.topTitles || []).map((t, i) => `
+    <li><span class="ins-top-rank">${i + 1}</span><img src="/thumb/${encodeURIComponent(t.itemId)}${t.thumbVersion ? `?v=${encodeURIComponent(t.thumbVersion)}` : ""}" alt="" loading="lazy" decoding="async">
+      <span><strong>${escapeHtml(t.title)}${t.episode ? ` · ${escapeHtml(t.episode)}` : ""}</strong><small>${t.viewers} ${t.viewers === 1 ? "person" : "people"} · ${t.plays} ${t.plays === 1 ? "play" : "plays"}</small></span>
+      <em>${escapeHtml(formatDuration(t.watchMs))}</em></li>`).join("");
+  const hours = (st.hours || []).map((ms, h) => ({ h, ms }));
+  const hourName = (h) => {
+    try {
+      return new Date(2e3, 0, 1, h).toLocaleTimeString([], { hour: "numeric" });
+    } catch (e) {
+      return `${h}:00`;
+    }
+  };
+  box.innerHTML = `
+    <div class="insights-summary ins-stat-tiles">${tiles.map(([v, l]) => `<div class="insights-stat"><strong>${escapeHtml(v)}</strong><span>${escapeHtml(l)}</span></div>`).join("")}</div>
+    <section class="ins-card">
+      <div class="insights-section-head"><h3>Watch time, last 14 days</h3></div>
+      ${insightsBars(daily, {
+    valueOf: (r) => r.watchMs,
+    labelOf: (r) => dayLabel(r.day, { short: true }),
+    tipOf: (r) => `${dayLabel(r.day)}: ${formatDuration(r.watchMs)} watched · ${r.plays} plays · ${r.viewers} ${r.viewers === 1 ? "person" : "people"} · peak ${r.peak} at once · ${formatBytes(r.bytes)} sent`,
+    tickEvery: 1,
+    floor: 60 * 6e4
+  })}
+    </section>
+    <div class="ins-stats-grid">
+      <section class="ins-card">
+        <div class="insights-section-head"><h3>Top titles, last 7 days</h3></div>
+        ${top ? `<ol class="ins-top" role="list">${top}</ol>` : '<p class="insights-empty">No plays in the last 7 days.</p>'}
+      </section>
+      <section class="ins-card">
+        <div class="insights-section-head"><h3>Devices</h3><span>watch time, 7 days</span></div>
+        ${insightsRank((st.forms || []).map((r) => ({ label: INSIGHTS_FORM_LABEL[r.label] || r.label, icon: insightsIcon(r.label), value: r.watchMs, text: formatDuration(r.watchMs) })), { total: watchTotal })}
+        <div class="insights-section-head"><h3>How it was streamed</h3></div>
+        ${insightsRank((st.modes || []).map((r) => ({ label: INSIGHTS_MODE_LABEL[r.label] || r.label, value: r.watchMs, text: formatDuration(r.watchMs) })), { total: modeTotal })}
+      </section>
+    </div>
+    <section class="ins-card">
+      <div class="insights-section-head"><h3>Busiest hours, last 7 days</h3></div>
+      ${insightsBars(hours, {
+    valueOf: (r) => r.ms,
+    labelOf: (r) => hourName(r.h),
+    tipOf: (r) => `${hourName(r.h)}: ${formatDuration(r.ms)} of watching started`,
+    tickEvery: 6,
+    floor: 30 * 6e4
+  })}
+    </section>
+    <p class="insights-foot">Watch time comes from the streams themselves, so the TV and Android apps count too. History began when this dashboard was added.</p>`;
 }
-function insightsShowPanel() {
-  if (insightsLockForm) insightsLockForm.hidden = true;
-  if (insightsPanel) insightsPanel.hidden = false;
-  if (insightsStatus) setStatus(insightsStatus, "");
-  loadInsights().catch(() => {
+function renderInsightsAudience(data) {
+  const box = document.querySelector("#insights-audience");
+  if (!box) return;
+  const a = data.audience || {};
+  if (a.error || !a.daily) {
+    box.innerHTML = `<p class="insights-empty">Audience numbers are not available${a.error ? `: ${escapeHtml(a.error)}` : ""}.</p>`;
+    return;
+  }
+  const st = data.stats || {};
+  const pct = (x) => x == null ? "—" : `${Math.round(x * 100)}%`;
+  const acc = a.accounts || {};
+  const f = a.funnel || {};
+  const ret = a.retention || {};
+  const comp = st.completion || {};
+  const since = (ms) => {
+    try {
+      return new Date(ms).toLocaleDateString([], { day: "numeric", month: "short" });
+    } catch (e) {
+      return "";
+    }
+  };
+  const stickNote = a.stickiness >= 0.5 ? "Great" : a.stickiness >= 0.2 ? "Healthy" : "Low";
+  const tile = (value, label, hint, cls = "") => `
+    <div class="insights-stat${cls ? ` ${cls}` : ""}" title="${escapeHtml(hint)}"><strong>${escapeHtml(String(value))}</strong><span>${escapeHtml(label)}</span></div>`;
+  const tiles = [
+    tile(acc.total || 0, `Accounts · ${acc.admins || 0} admins${acc.pending ? ` · ${acc.pending} waiting` : ""}`, "Approved email logins. Waiting = access requests not yet approved."),
+    tile(a.dau, "Active today (DAU)", "Distinct people who used Cinewave today."),
+    tile(a.wau, "Active, 7 days (WAU)", "Distinct people active in the last 7 days."),
+    tile(a.mau, `Active, 30 days (MAU)${acc.total ? ` · ${pct(a.mau / acc.total)} of accounts` : ""}`, "Distinct people active in the last 30 days."),
+    tile(pct(a.stickiness), `Stickiness · ${stickNote}`, `Average daily actives (${a.avgDau}) ÷ monthly actives. Consumer apps: 20% is healthy, 50% is great.`, a.stickiness >= 0.2 ? "is-good" : "is-warn"),
+    tile(ret.rate == null ? "—" : pct(ret.rate), `Came back this week · ${ret.returned || 0} of ${ret.previous || 0}`, "Week-over-week retention: of the people active 8–14 days ago, how many were active again in the last 7 days."),
+    tile(a.newWeek, `New this week · ${a.newMonth} in 30 days`, "People seen for the first time."),
+    tile(comp.rate == null ? "—" : pct(comp.rate), `Finished what they started · ${comp.finished || 0} of ${comp.started || 0}`, "Completion rate: titles a person watched to at least 90%, out of titles they started.")
+  ];
+  const funnelRows = [
+    ["Approved", f.approved],
+    ["Set password", f.signedUp],
+    ["Visited", f.visited],
+    ["Watched", f.watched],
+    ["Watched, 30 days", f.watched30]
+  ].map(([label, value]) => ({ label, value: value || 0, text: String(value || 0) }));
+  const now = data.now || Date.now();
+  const dormant = (a.dormant || []).map((d) => `
+      <li>
+        <span class="aud-who"><strong>${escapeHtml(d.email)}</strong><small>${escapeHtml(d.role === "admin" ? "Admin" : "Guest")}${d.signedUp ? "" : " · never set a password"}</small></span>
+        <span class="aud-when">${d.lastSeen ? `Last seen ${escapeHtml(formatRelative(d.lastSeen, now))}` : "Never signed in"}</span>
+      </li>`).join("");
+  const top = (a.top || []).map((u, i) => `
+      <li>
+        <span class="ins-top-rank">${i + 1}</span>
+        <span class="aud-who"><strong>${escapeHtml(u.email || u.ip || "Unknown")}</strong><small>${u.titles} ${u.titles === 1 ? "title" : "titles"} watched</small></span>
+        <span class="aud-when">${u.days} ${u.days === 1 ? "day" : "days"} · ${escapeHtml(formatDuration(u.activeMs))}</span>
+      </li>`).join("");
+  const perViewer = st.weekViewers ? st.weekWatchMs / st.weekViewers : 0;
+  box.innerHTML = `
+    <div class="insights-summary ins-stat-tiles aud-tiles">${tiles.join("")}</div>
+    <section class="ins-card">
+      <div class="insights-section-head"><h3>Active people per day, last 30 days</h3><span>avg ${escapeHtml(String(a.avgDau))} a day</span></div>
+      ${insightsBars(a.daily, {
+    valueOf: (r) => r.active,
+    labelOf: (r) => dayLabel(r.day, { short: true }),
+    tipOf: (r) => `${dayLabel(r.day)}: ${r.active} ${r.active === 1 ? "person" : "people"} active${r.new ? ` · ${r.new} new` : ""}`,
+    tickEvery: 5,
+    floor: 3
+  })}
+    </section>
+    <div class="ins-stats-grid">
+      <section class="ins-card">
+        <div class="insights-section-head"><h3>From invite to watching</h3><span>accounts</span></div>
+        ${insightsRank(funnelRows, { total: f.approved || 0 })}
+        <p class="insights-foot">Each step is a share of approved accounts. A big drop between two steps is where people get stuck.</p>
+      </section>
+      <section class="ins-card">
+        <div class="insights-section-head"><h3>Most regular, last 30 days</h3><span>days active</span></div>
+        ${top ? `<ol class="ins-top aud-list" role="list">${top}</ol>` : '<p class="insights-empty">Nobody was active in the last 30 days.</p>'}
+        <div class="insights-section-head"><h3>Watching, last 7 days</h3></div>
+        <ul class="aud-facts" role="list">
+          <li><span>People who watched</span><strong>${st.weekViewers || 0}</strong></li>
+          <li><span>Watch time per viewer</span><strong>${escapeHtml(formatDuration(perViewer))}</strong></li>
+          <li><span>Plays per viewer</span><strong>${st.weekViewers ? (st.weekPlays / st.weekViewers).toFixed(1) : "0"}</strong></li>
+        </ul>
+      </section>
+    </div>
+    <section class="ins-card">
+      <div class="insights-section-head"><h3>Not seen in 30 days</h3><span>${(a.dormant || []).length} of ${acc.total || 0} accounts</span></div>
+      ${dormant ? `<ul class="aud-list aud-dormant" role="list">${dormant}</ul>` : '<p class="insights-empty">Every account has been active in the last 30 days.</p>'}
+      <p class="insights-foot">Worth a reminder, or removing from Access in Settings if they no longer need it.</p>
+    </section>
+    <p class="insights-foot">People are counted once each, by login. Visits are tracked since ${escapeHtml(since(a.trackingSince))}${a.trackedDays < 30 ? `, so 30-day figures cover ${a.trackedDays} days so far` : ""}. Completion counts plays since ${st.historySince ? escapeHtml(since(st.historySince)) : "history began"}.</p>`;
+}
+function renderInsights(data) {
+  if (!data) return;
+  insightsData = data;
+  renderInsightsSummary(data);
+  if (insightsView === "now") {
+    renderInsightsStreams(data);
+    renderInsightsServer(data);
+  } else if (insightsView === "people") {
+    renderInsightsPeople(data);
+  } else if (insightsView === "audience") {
+    renderInsightsAudience(data);
+  } else {
+    renderInsightsStats(data);
+  }
+  if (insightsUpdated) insightsUpdated.textContent = `Live · updated ${(/* @__PURE__ */ new Date()).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" })}`;
+}
+function setInsightsView(view) {
+  insightsView = view;
+  document.querySelectorAll(".insights-tab").forEach((b) => {
+    const on = b.dataset.view === view;
+    b.classList.toggle("is-active", on);
+    b.setAttribute("aria-selected", String(on));
   });
-  startInsightsRefresh();
+  document.querySelectorAll(".insights-view").forEach((v) => {
+    v.hidden = v.dataset.view !== view;
+  });
+  if (insightsData) renderInsights(insightsData);
 }
 function loadInsights() {
   return __async(this, arguments, function* ({ quiet = false } = {}) {
-    const token = insightsUnlockToken();
-    if (!token) {
-      insightsShowLock();
-      return;
-    }
     if (insightsLoading) return;
     insightsLoading = true;
     try {
-      const r = yield fetch("/api/insights/active-users", {
-        headers: { Authorization: `Bearer ${token}` },
-        cache: "no-store"
-      });
-      if (r.status === 401) {
-        insightsStoreUnlock("");
-        insightsShowLock({ message: "Your unlock expired. Enter the passkey again." });
+      const r = yield fetch("/api/activity", { cache: "no-store" });
+      if (r.status === 403) {
+        const body = yield r.json().catch(() => ({}));
+        if (insightsStatus) setStatus(insightsStatus, body.error || "Activity is not available.", "error");
+        if (body.disabled && insightsBtn) insightsBtn.hidden = true;
+        stopInsightsRefresh();
         return;
       }
       if (!r.ok) throw new Error(`Request failed (${r.status})`);
@@ -7112,90 +7895,15 @@ function stopInsightsRefresh() {
   if (insightsRefreshTimer) clearInterval(insightsRefreshTimer);
   insightsRefreshTimer = null;
 }
-function insightsSetPasskey(value) {
-  const digits = String(value || "").replace(/\D/g, "").slice(0, INSIGHTS_PASSKEY_LENGTH);
-  if (insightsPasskey && insightsPasskey.value !== digits) insightsPasskey.value = digits;
-  const cells = insightsCode ? insightsCode.querySelectorAll(".insights-code-cell") : [];
-  cells.forEach((cell, i) => {
-    cell.textContent = digits[i] ? "•" : "";
-    cell.classList.toggle("is-filled", Boolean(digits[i]));
-    cell.classList.toggle("is-current", i === digits.length);
-  });
-  if (insightsUnlockBtn) insightsUnlockBtn.disabled = digits.length !== INSIGHTS_PASSKEY_LENGTH;
-  return digits;
-}
-function insightsRejectPasskey(message) {
-  if (insightsCode) {
-    insightsCode.classList.remove("is-shaking");
-    void insightsCode.offsetWidth;
-    insightsCode.classList.add("is-shaking");
-  }
-  setStatus(insightsLockStatus, message, "error");
-  insightsSetPasskey("");
-  insightsPasskey == null ? void 0 : insightsPasskey.focus();
-}
-function insightsStartCooldown(seconds) {
-  if (insightsCooldownTimer) clearInterval(insightsCooldownTimer);
-  let left = Math.max(1, Math.round(seconds));
-  if (insightsPasskey) insightsPasskey.disabled = true;
-  const tick = () => {
-    if (left <= 0) {
-      clearInterval(insightsCooldownTimer);
-      insightsCooldownTimer = null;
-      if (insightsPasskey) insightsPasskey.disabled = false;
-      setStatus(insightsLockStatus, "");
-      insightsPasskey == null ? void 0 : insightsPasskey.focus();
-      return;
-    }
-    const m = Math.floor(left / 60);
-    const s = left % 60;
-    const wait = m ? `${m}m ${String(s).padStart(2, "0")}s` : `${s}s`;
-    setStatus(insightsLockStatus, `Too many attempts. Try again in ${wait}.`, "error");
-    left -= 1;
-  };
-  tick();
-  insightsCooldownTimer = setInterval(tick, 1e3);
-}
-function submitInsightsPasskey() {
-  return __async(this, null, function* () {
-    const passkey = insightsSetPasskey(insightsPasskey == null ? void 0 : insightsPasskey.value);
-    if (passkey.length !== INSIGHTS_PASSKEY_LENGTH || (insightsPasskey == null ? void 0 : insightsPasskey.disabled)) return;
-    if (insightsUnlockBtn) insightsUnlockBtn.disabled = true;
-    setStatus(insightsLockStatus, "Checking…");
-    try {
-      const r = yield fetch("/api/insights/unlock", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ passkey })
-      });
-      const body = yield r.json().catch(() => ({}));
-      if (r.status === 429) {
-        insightsSetPasskey("");
-        insightsStartCooldown(Number(body.retryAfter) || 60);
-        return;
-      }
-      if (r.status === 401) {
-        const left = Number(body.attemptsLeft);
-        const hint = Number.isFinite(left) && left > 0 && left <= 2 ? ` ${left} ${left === 1 ? "try" : "tries"} left.` : "";
-        insightsRejectPasskey(`${body.error || "That passkey is not right."}${hint}`);
-        return;
-      }
-      if (!r.ok || !body.token) throw new Error(body.error || "Could not unlock.");
-      insightsStoreUnlock(body.token, Number(body.expiresAt) || Date.now() + 25 * 60 * 1e3);
-      setStatus(insightsLockStatus, "");
-      insightsShowPanel();
-    } catch (err) {
-      insightsRejectPasskey(err.message || "Could not unlock. Try again.");
-    }
-  });
-}
 function openInsightsSheet() {
   if (!insightsSheet) return;
   if (typeof insightsSheet.showModal === "function" && !insightsSheet.open) insightsSheet.showModal();
   else insightsSheet.setAttribute("open", "");
   document.body.classList.add("sheet-open");
-  if (insightsUnlockToken()) insightsShowPanel();
-  else insightsShowLock();
+  if (insightsStatus) setStatus(insightsStatus, "");
+  loadInsights().catch(() => {
+  });
+  startInsightsRefresh();
 }
 function closeInsightsSheet() {
   if (!insightsSheet) return;
@@ -7213,28 +7921,52 @@ if (insightsSheet) {
   insightsSheet.addEventListener("click", (e) => {
     if (e.target === insightsSheet) closeInsightsSheet();
   });
-  insightsPasskey == null ? void 0 : insightsPasskey.addEventListener("input", () => {
-    setStatus(insightsLockStatus, "");
-    const digits = insightsSetPasskey(insightsPasskey.value);
-    if (digits.length === INSIGHTS_PASSKEY_LENGTH) submitInsightsPasskey();
-  });
-  insightsPasskey == null ? void 0 : insightsPasskey.addEventListener("focus", () => insightsCode == null ? void 0 : insightsCode.classList.add("is-focused"));
-  insightsPasskey == null ? void 0 : insightsPasskey.addEventListener("blur", () => insightsCode == null ? void 0 : insightsCode.classList.remove("is-focused"));
-  insightsLockForm == null ? void 0 : insightsLockForm.addEventListener("submit", (e) => {
-    e.preventDefault();
-    submitInsightsPasskey();
+  document.querySelectorAll(".insights-tab").forEach((b) => b.addEventListener("click", () => setInsightsView(b.dataset.view)));
+  insightsList == null ? void 0 : insightsList.addEventListener("click", (e) => {
+    const row = e.target.closest(".insights-user-row");
+    if (!row) return;
+    const li = row.closest(".insights-user");
+    const key = li == null ? void 0 : li.dataset.key;
+    if (!key) return;
+    const open = !insightsOpenPeople.has(key);
+    if (open) insightsOpenPeople.add(key);
+    else insightsOpenPeople.delete(key);
+    li.classList.toggle("is-open", open);
+    row.setAttribute("aria-expanded", String(open));
+    const detail = li.querySelector(".insights-user-detail");
+    if (detail) detail.hidden = !open;
   });
   (_f = document.querySelector("#insights-refresh")) == null ? void 0 : _f.addEventListener("click", () => loadInsights().catch(() => {
   }));
-  (_g = document.querySelector("#insights-relock")) == null ? void 0 : _g.addEventListener("click", () => {
-    insightsStoreUnlock("");
-    insightsShowLock();
-  });
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && insightsSheet.open && !(insightsPanel == null ? void 0 : insightsPanel.hidden)) loadInsights({ quiet: true }).catch(() => {
+    if (!document.hidden && insightsSheet.open) loadInsights({ quiet: true }).catch(() => {
     });
   });
 }
+const activityPanel = document.querySelector("#activity-panel");
+const activityToggle = document.querySelector("#activity-enabled");
+activityToggle == null ? void 0 : activityToggle.addEventListener("change", () => __async(null, null, function* () {
+  const status2 = document.querySelector("#activity-settings-status");
+  const enabled = activityToggle.checked;
+  activityToggle.disabled = true;
+  try {
+    const r = yield fetch("/api/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ activity: { enabled } })
+    });
+    const body = yield r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(body.error || "Could not save.");
+    if (insightsBtn) insightsBtn.hidden = !enabled;
+    if (!enabled) closeInsightsSheet();
+    setStatus(status2, enabled ? "On. Activity is in the account menu." : "Off. Activity is hidden for everyone.", "ok");
+  } catch (err) {
+    activityToggle.checked = !enabled;
+    setStatus(status2, err.message || "Could not save.", "error");
+  } finally {
+    activityToggle.disabled = false;
+  }
+}));
 requestSheet == null ? void 0 : requestSheet.addEventListener("close", () => document.body.classList.remove("sheet-open"));
 requestSheet == null ? void 0 : requestSheet.addEventListener("click", (e) => {
   if (e.target === requestSheet) closeRequestSheet();
@@ -7322,14 +8054,22 @@ function renderAdminRequests() {
         </div>
         <div class="req-actions">
           ${isPending && adminCanQueueRequests ? `<button type="button" class="primary req-add">Add to downloads</button>` : ""}
-          ${isPending ? `<button type="button" class="ghost req-decline">Not possible</button>` : `<button type="button" class="ghost req-edit">Edit reply</button>
-               <button type="button" class="ghost req-delete">Delete</button>`}
+          <button type="button" class="ghost req-edit">${r.comment ? "Edit reply" : "Reply"}</button>
+          ${!isPending ? `<button type="button" class="ghost req-delete">Delete</button>` : ""}
         </div>
         <div class="req-editor" hidden>
+          <div class="req-quick">
+            ${REQUEST_QUICK_REPLIES.map((q, i) => `<button type="button" class="req-quick-btn" data-i="${i}">${escapeHtml(q.label)}</button>`).join("")}
+          </div>
+          <select class="req-status" aria-label="Mark request as">
+            <option value="pending"${r.status === "pending" ? " selected" : ""}>Keep waiting</option>
+            <option value="added"${r.status === "added" ? " selected" : ""}>Added</option>
+            <option value="declined"${r.status === "declined" ? " selected" : ""}>Not possible</option>
+          </select>
           <input type="text" class="req-comment" maxlength="300"
-            placeholder="${isPending ? "Tell them why (optional)" : "Reply to the requester"}"
+            placeholder="Reply to the requester"
             value="${escapeHtml(r.comment || "")}">
-          <button type="button" class="primary req-editor-save">${isPending ? "Mark not possible" : "Save reply"}</button>
+          <button type="button" class="primary req-editor-save">Send reply</button>
           <button type="button" class="ghost req-editor-cancel">Cancel</button>
         </div>
       </div>`;
@@ -7341,7 +8081,7 @@ function renderAdminRequests() {
     ...resolved.map(row)
   ].join("");
   requestsAdminList.querySelectorAll(".req-row").forEach((rowEl) => {
-    var _a2, _b2, _c2, _d2, _e2, _f2;
+    var _a2, _b2, _c2, _d2, _e2;
     const id = rowEl.dataset.id;
     const editor = rowEl.querySelector(".req-editor");
     const request = adminMovieRequests.find((q) => q.id === id);
@@ -7362,21 +8102,25 @@ function renderAdminRequests() {
       editor.hidden = false;
       (_a3 = editor.querySelector(".req-comment")) == null ? void 0 : _a3.focus();
     };
-    (_b2 = rowEl.querySelector(".req-decline")) == null ? void 0 : _b2.addEventListener("click", showEditor);
-    (_c2 = rowEl.querySelector(".req-edit")) == null ? void 0 : _c2.addEventListener("click", showEditor);
-    (_d2 = rowEl.querySelector(".req-editor-cancel")) == null ? void 0 : _d2.addEventListener("click", () => {
+    (_b2 = rowEl.querySelector(".req-edit")) == null ? void 0 : _b2.addEventListener("click", showEditor);
+    (_c2 = rowEl.querySelector(".req-editor-cancel")) == null ? void 0 : _c2.addEventListener("click", () => {
       if (editor) editor.hidden = true;
     });
-    (_e2 = rowEl.querySelector(".req-editor-save")) == null ? void 0 : _e2.addEventListener("click", () => {
-      var _a3;
-      const comment = ((_a3 = editor == null ? void 0 : editor.querySelector(".req-comment")) == null ? void 0 : _a3.value.trim()) || "";
-      if ((request == null ? void 0 : request.status) === "pending") {
-        mutateMovieRequest(id, { status: "declined", comment: comment || "Not possible right now." });
-      } else {
-        mutateMovieRequest(id, { comment });
-      }
+    editor == null ? void 0 : editor.querySelectorAll(".req-quick-btn").forEach((btn) => btn.addEventListener("click", () => {
+      const q = REQUEST_QUICK_REPLIES[Number(btn.dataset.i)];
+      editor.querySelector(".req-status").value = q.status;
+      editor.querySelector(".req-comment").value = q.text;
+    }));
+    (_d2 = rowEl.querySelector(".req-editor-save")) == null ? void 0 : _d2.addEventListener("click", () => {
+      var _a3, _b3;
+      const status2 = ((_a3 = editor == null ? void 0 : editor.querySelector(".req-status")) == null ? void 0 : _a3.value) || (request == null ? void 0 : request.status);
+      const comment = ((_b3 = editor == null ? void 0 : editor.querySelector(".req-comment")) == null ? void 0 : _b3.value.trim()) || "";
+      mutateMovieRequest(id, {
+        status: status2,
+        comment: comment || (status2 === "declined" ? "Not possible right now." : "")
+      });
     });
-    (_f2 = rowEl.querySelector(".req-delete")) == null ? void 0 : _f2.addEventListener("click", () => {
+    (_e2 = rowEl.querySelector(".req-delete")) == null ? void 0 : _e2.addEventListener("click", () => {
       mutateMovieRequest(id, null, "DELETE");
     });
   });
@@ -7693,6 +8437,7 @@ function applyPanelVisibility() {
   if (emailPanel) emailPanel.hidden = !permissions.email;
   if (telegramPanel) telegramPanel.hidden = !permissions.telegram;
   if (downloadsPanel) downloadsPanel.hidden = !permissions.telegram;
+  if (openDownloads) openDownloads.hidden = !permissions.telegram;
   if (metadataPanel) metadataPanel.hidden = !permissions.folder;
 }
 function loadSettings() {
@@ -7724,6 +8469,9 @@ function loadSettings() {
     };
     document.body.classList.toggle("is-admin", isAdmin);
     if (packagingPanel) packagingPanel.hidden = !isAdmin;
+    if (activityPanel) activityPanel.hidden = userRole !== "superadmin";
+    if (activityToggle) activityToggle.checked = Boolean(me.activityEnabled);
+    if (insightsBtn) insightsBtn.hidden = !me.activity;
     document.body.classList.toggle("is-superadmin", userRole === "superadmin");
     document.body.classList.toggle("is-host", isHost);
     document.body.dataset.role = userRole;
@@ -8016,7 +8764,7 @@ logoutBtn == null ? void 0 : logoutBtn.addEventListener("click", () => __async(n
   }
   window.location.href = "/login";
 }));
-(_h = document.querySelector("#browse-folder")) == null ? void 0 : _h.addEventListener("click", () => __async(null, null, function* () {
+(_g = document.querySelector("#browse-folder")) == null ? void 0 : _g.addEventListener("click", () => __async(null, null, function* () {
   if (!isHost) {
     setStatus(
       folderStatus,
@@ -8225,6 +8973,8 @@ function renderTelegramJobs() {
     const time = job.createdAt ? new Date(job.createdAt).toLocaleString() : "";
     const statusText = String(job.status || "");
     const result = job.filePath && !statusText.includes(job.filePath) ? `<div class="telegram-job-result">${escapeHtml(job.filePath)}</div>` : "";
+    const picked = job.selectedResult && state !== "queued" && state !== "cancelled" ? String(job.selectedResult.buttonText || job.selectedResult.text || "").split("\n").map((l) => l.trim()).find(Boolean) || "" : "";
+    const source = picked && !statusText.includes(picked.slice(0, 40)) ? `<div class="telegram-job-source" title="${escapeHtml(picked)}">Telegram file: ${escapeHtml(picked.slice(0, 160))}</div>` : "";
     const errorText = String(job.error || "");
     const errorAlreadyInStatus = errorText && statusText.includes(errorText);
     const error = errorText && !errorAlreadyInStatus ? `<div class="telegram-job-error">${escapeHtml(errorText)}</div>` : "";
@@ -8236,12 +8986,13 @@ function renderTelegramJobs() {
     return `
       <div class="telegram-job ${isDone ? `is-${state}` : isActive ? "is-active" : "is-queued"}" data-id="${job.id}">
         <div class="telegram-job-head">
-          <strong>${escapeHtml(job.movieName)}</strong>
+          <strong>${escapeHtml(job.movieName)}${job.year && job.mediaType !== "webseries" ? ` <span class="telegram-job-year">(${job.year})</span>` : ""}</strong>
           <span class="telegram-job-state">${jobStateLabel(state, job)}</span>
         </div>
         ${job.mediaType === "webseries" ? `<div class="telegram-job-kind">${job.jobKind === "discover" ? "Webseries · find episodes" : "Webseries"}</div>` : job.quality && job.quality !== "Best" ? `<div class="telegram-job-kind">Movie · ${escapeHtml(job.quality)}</div>` : ""}
         <div class="telegram-job-status">${escapeHtml(job.status || "")}</div>
         ${isActive || isQueued ? `<div class="telegram-job-progress"><div class="telegram-job-progress-bar" style="width:${isQueued ? 0 : progress}%"></div></div>` : ""}
+        ${source}
         ${result}
         ${error}
         <div class="telegram-job-meta">
@@ -8437,7 +9188,6 @@ if (telegramMovieForm) {
   }, syncTelegramAddForm2 = function() {
     const mediaType = getTelegramMediaType2();
     const isSeries = mediaType === "webseries";
-    if (telegramMovieOptions) telegramMovieOptions.hidden = isSeries;
     if (telegramWebseriesOptions) telegramWebseriesOptions.hidden = !isSeries;
     const episodeMode = getTelegramEpisodeMode2();
     if (telegramEpisodeField) telegramEpisodeField.hidden = !isSeries || episodeMode === "all";
@@ -8446,8 +9196,144 @@ if (telegramMovieForm) {
       else if (episodeMode === "all") telegramAddBtn.textContent = "Add season";
       else telegramAddBtn.textContent = "Add episode";
     }
+  }, telegramTitleLabel2 = function(r) {
+    const type = r.mediaType === "webseries" ? "Series" : "Movie";
+    const bits = [r.year, type];
+    if (r.language) bits.push(r.language.toUpperCase());
+    return bits.filter(Boolean).join(" · ");
+  }, hideTelegramTitleResults2 = function() {
+    if (!telegramTitleResults) return;
+    telegramTitleResults.hidden = true;
+    telegramTitleResults.innerHTML = "";
+  }, clearTelegramPick2 = function() {
+    telegramPicked = null;
+    telegramPickedLanguage = null;
+    if (telegramTitlePicked) {
+      telegramTitlePicked.hidden = true;
+      telegramTitlePicked.innerHTML = "";
+    }
+  }, showTelegramPick2 = function(r) {
+    telegramPicked = r;
+    telegramMovieName.value = r.title;
+    const radio = telegramMovieForm.querySelector(`input[name="telegram-media-type"][value="${r.mediaType}"]`);
+    if (radio && !radio.checked) {
+      radio.checked = true;
+      syncTelegramAddForm2();
+    }
+    if (telegramTitlePicked) {
+      telegramTitlePicked.innerHTML = `
+        ${r.poster ? `<img src="${escapeHtml(r.poster)}" alt="">` : ""}
+        <div class="telegram-title-picked-text">
+          <strong>${escapeHtml(r.title)}</strong>
+          <small>${escapeHtml(telegramTitleLabel2(r))}${r.originalTitle ? ` · ${escapeHtml(r.originalTitle)}` : ""}</small>
+        </div>
+        <button type="button" class="ghost" id="telegram-title-unpick" aria-label="Clear selection">Change</button>
+        <div class="telegram-lang-row" role="group" aria-label="Audio language">
+          <span class="telegram-lang-label">Which audio?</span>
+          ${TELEGRAM_LANGUAGES.map((l) => `<button type="button" class="telegram-lang-chip" data-lang="${l}">${l}${TMDB_LANG_NAMES[r.language] === l ? " <small>original</small>" : ""}</button>`).join("")}
+          <button type="button" class="telegram-lang-chip" data-lang="">Any</button>
+        </div>`;
+      telegramTitlePicked.hidden = false;
+    }
+    hideTelegramTitleResults2();
+    telegramPickedLanguage = null;
+    const firstChip = telegramTitlePicked == null ? void 0 : telegramTitlePicked.querySelector(".telegram-lang-chip");
+    if (firstChip) firstChip.focus();
+  }, pickTelegramLanguage2 = function(lang) {
+    telegramPickedLanguage = lang;
+    telegramTitlePicked == null ? void 0 : telegramTitlePicked.querySelectorAll(".telegram-lang-chip").forEach((b) => {
+      b.classList.toggle("is-selected", b.dataset.lang === lang);
+    });
+    setStatus(telegramMovieStatus, "");
+    if ((telegramPicked == null ? void 0 : telegramPicked.mediaType) === "webseries" && telegramSeason && !telegramSeason.value) telegramSeason.focus();
+    else if (telegramAddBtn) telegramAddBtn.focus();
+  }, renderTelegramTitleResults2 = function(results, query) {
+    if (!telegramTitleResults) return;
+    if (!results.length) {
+      telegramTitleResults.innerHTML = `<div class="telegram-title-empty">No titles found for "${escapeHtml(query)}". Check the spelling, or press Add to search Telegram with this text anyway.</div>`;
+      telegramTitleResults.hidden = false;
+      return;
+    }
+    const approxNote = results.some((r) => r.approx) ? `<div class="telegram-title-empty">Nothing matches "${escapeHtml(query)}" exactly — closest titles:</div>` : "";
+    telegramTitleResults.innerHTML = approxNote + results.map((r, i) => `
+      <button type="button" class="telegram-title-card" role="option" data-idx="${i}" title="${escapeHtml(r.overview || r.title)}">
+        ${r.poster ? `<img src="${escapeHtml(r.poster)}" alt="" loading="lazy">` : '<div class="telegram-title-noposter">No poster</div>'}
+        <span>
+          <strong>${escapeHtml(r.title)}</strong>
+          <small>${escapeHtml(telegramTitleLabel2(r))}</small>
+          ${r.overview ? `<small class="telegram-title-overview">${escapeHtml(r.overview)}</small>` : ""}
+        </span>
+      </button>`).join("");
+    telegramTitleResults.hidden = false;
+    telegramTitleResults.querySelectorAll(".telegram-title-card").forEach((btn) => {
+      btn.addEventListener("click", () => showTelegramPick2(results[Number(btn.dataset.idx)]));
+    });
+  }, ottCard2 = function(it) {
+    let btn;
+    if (it.inLibrary) btn = '<button type="button" class="ott-btn is-done" disabled>In library</button>';
+    else if (it.jobState === "completed") btn = '<button type="button" class="ott-btn is-done" disabled>Downloaded</button>';
+    else if (it.jobState && it.jobState !== "failed") btn = '<button type="button" class="ott-btn is-done" disabled>In queue</button>';
+    else btn = `<button type="button" class="ott-btn primary" data-add="${it.tmdbId}">${it.jobState === "failed" ? "Try again" : "Add"}</button>`;
+    return `
+      <div class="ott-card${it.inLibrary ? " is-owned" : ""}">
+        <button type="button" class="ott-open" data-info="${it.tmdbId}" aria-label="Details for ${escapeHtml(it.title)}">
+          <span class="ott-poster">
+            ${it.poster ? `<img src="${escapeHtml(it.poster)}" alt="" loading="lazy">` : `<span class="ott-noposter">${escapeHtml(it.title)}</span>`}
+            ${it.ott ? `<span class="ott-service">${escapeHtml(it.ott)}</span>` : ""}
+            ${it.rating ? `<span class="ott-rating">★ ${escapeHtml(it.rating)}</span>` : ""}
+          </span>
+          <strong class="ott-title">${escapeHtml(it.title)}</strong>
+        </button>
+        <small class="ott-when">${escapeHtml(ottDay(it.date))}${it.year ? ` · ${escapeHtml(it.year)}` : ""}</small>
+        ${btn}
+      </div>`;
+  }, renderOtt2 = function() {
+    if (!ottData) return;
+    const items = ottData.items || [];
+    const count = (k) => items.filter((it) => ottGroup(it.language) === k).length;
+    ottLangs.innerHTML = `<button type="button" data-lang="" class="${ottSel.length ? "" : "is-on"}" aria-pressed="${!ottSel.length}">All <small>${items.length}</small></button>` + OTT_GROUPS.filter(([k]) => count(k) || ottSel.includes(k)).map(([k, n]) => `<button type="button" data-lang="${k}" class="${ottSel.includes(k) ? "is-on" : ""}" aria-pressed="${ottSel.includes(k)}">${n} <small>${count(k)}</small></button>`).join("");
+    const shelves = OTT_GROUPS.filter(([k]) => !ottSel.length || ottSel.includes(k)).map(([k, n]) => {
+      const list = items.filter((it) => ottGroup(it.language) === k).sort((a, b) => b.date.localeCompare(a.date));
+      return list.length ? `<section class="ott-shelf"><h4>${n} <small>${list.length}</small></h4><div class="ott-cards">${list.map(ottCard2).join("")}</div></section>` : "";
+    }).join("");
+    ottList.innerHTML = shelves || '<p class="access-empty">Nothing released on OTT in these languages this week.</p>';
+  }, openOttInfo2 = function(it) {
+    openInfoSheet({
+      id: `ott-${it.tmdbId}`,
+      name: it.title,
+      movieTitle: it.title,
+      mime: "video/ott",
+      audioLanguages: TMDB_LANG_NAMES[it.language] ? [TMDB_LANG_NAMES[it.language]] : [],
+      infoUrl: `/api/telegram/ott-info/${it.tmdbId}`,
+      ott: {
+        poster: it.poster,
+        button() {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "info-play";
+          const label = (text, icon = true) => {
+            b.innerHTML = `${icon ? '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg>' : ""}<span>${escapeHtml(text)}</span>`;
+          };
+          const state = ottState(it);
+          label(state || (it.jobState === "failed" ? "Try again" : "Add"), !state);
+          b.disabled = Boolean(state);
+          b.addEventListener("click", () => __async(null, null, function* () {
+            b.disabled = true;
+            label("Adding…");
+            try {
+              yield ottAdd(it);
+              label("In queue", false);
+            } catch (err) {
+              b.disabled = false;
+              label(err.message || "Could not add download.", false);
+            }
+          }));
+          return b;
+        }
+      }
+    });
   };
-  var getTelegramMediaType = getTelegramMediaType2, getTelegramEpisodeMode = getTelegramEpisodeMode2, syncTelegramAddForm = syncTelegramAddForm2;
+  var getTelegramMediaType = getTelegramMediaType2, getTelegramEpisodeMode = getTelegramEpisodeMode2, syncTelegramAddForm = syncTelegramAddForm2, telegramTitleLabel = telegramTitleLabel2, hideTelegramTitleResults = hideTelegramTitleResults2, clearTelegramPick = clearTelegramPick2, showTelegramPick = showTelegramPick2, pickTelegramLanguage = pickTelegramLanguage2, renderTelegramTitleResults = renderTelegramTitleResults2, ottCard = ottCard2, renderOtt = renderOtt2, openOttInfo = openOttInfo2;
   telegramMovieForm.querySelectorAll('input[name="telegram-media-type"]').forEach((el) => {
     el.addEventListener("change", syncTelegramAddForm2);
   });
@@ -8455,8 +9341,86 @@ if (telegramMovieForm) {
     el.addEventListener("change", syncTelegramAddForm2);
   });
   syncTelegramAddForm2();
-  telegramMovieForm.addEventListener("submit", (e) => __async(null, null, function* () {
+  const telegramTitleResults = document.querySelector("#telegram-title-results");
+  const telegramTitlePicked = document.querySelector("#telegram-title-picked");
+  let telegramPicked = null;
+  let telegramPickedLanguage = null;
+  const TELEGRAM_LANGUAGES = ["Telugu", "Tamil", "Hindi", "Malayalam", "Kannada", "English"];
+  const TMDB_LANG_NAMES = { te: "Telugu", ta: "Tamil", hi: "Hindi", ml: "Malayalam", kn: "Kannada", en: "English", bn: "Bengali", mr: "Marathi", ko: "Korean", ja: "Japanese" };
+  let telegramLookupTimer = null;
+  let telegramLookupSeq = 0;
+  function lookupTelegramTitles() {
+    return __async(this, null, function* () {
+      const q = telegramMovieName.value.trim();
+      if (q.length < 2) {
+        hideTelegramTitleResults2();
+        return;
+      }
+      const seq = ++telegramLookupSeq;
+      try {
+        const params = new URLSearchParams({ q, type: getTelegramMediaType2() });
+        const r = yield fetch(`/api/telegram/title-search?${params}`);
+        const body = yield r.json().catch(() => ({}));
+        if (seq !== telegramLookupSeq) return;
+        if (telegramMovieName.value.trim() !== q) return;
+        const results = (Array.isArray(body.results) ? body.results : []).filter((r2) => r2.poster || r2.year);
+        renderTelegramTitleResults2(results, q);
+      } catch (e) {
+        if (seq === telegramLookupSeq) hideTelegramTitleResults2();
+      }
+    });
+  }
+  telegramMovieName.addEventListener("input", () => {
+    if (telegramPicked && telegramMovieName.value.trim() !== telegramPicked.title) clearTelegramPick2();
+    clearTimeout(telegramLookupTimer);
+    telegramLookupTimer = setTimeout(lookupTelegramTitles, 350);
+  });
+  telegramMovieName.addEventListener("focus", () => {
+    if (!telegramPicked && telegramMovieName.value.trim().length >= 2 && (telegramTitleResults == null ? void 0 : telegramTitleResults.hidden)) {
+      lookupTelegramTitles();
+    }
+  });
+  const telegramTouchKeyboard = () => {
     var _a2;
+    return (_a2 = window.matchMedia) == null ? void 0 : _a2.call(window, "(hover: none) and (pointer: coarse)").matches;
+  };
+  telegramMovieName.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && telegramTitleResults && !telegramTitleResults.hidden) {
+      e.preventDefault();
+      hideTelegramTitleResults2();
+      return;
+    }
+    if (e.key === "Enter" && telegramTouchKeyboard()) {
+      e.preventDefault();
+      telegramMovieName.blur();
+      if (telegramMovieName.value.trim().length >= 2 && (telegramTitleResults == null ? void 0 : telegramTitleResults.hidden) && !telegramPicked) lookupTelegramTitles();
+    }
+  });
+  telegramMovieForm.querySelectorAll('input[name="telegram-media-type"]').forEach((el) => {
+    el.addEventListener("change", () => {
+      if (telegramPicked && telegramPicked.mediaType !== getTelegramMediaType2()) clearTelegramPick2();
+      if (telegramMovieName.value.trim().length >= 2) lookupTelegramTitles();
+    });
+  });
+  if (telegramTitlePicked) {
+    telegramTitlePicked.addEventListener("click", (e) => {
+      if (e.target.closest("#telegram-title-unpick")) {
+        clearTelegramPick2();
+        telegramMovieName.focus();
+        lookupTelegramTitles();
+        return;
+      }
+      const chip = e.target.closest(".telegram-lang-chip");
+      if (chip) pickTelegramLanguage2(chip.dataset.lang);
+    });
+  }
+  document.addEventListener("click", (e) => {
+    if (!telegramTitleResults || telegramTitleResults.hidden) return;
+    if (e.target.closest("#telegram-title-results") || e.target === telegramMovieName) return;
+    hideTelegramTitleResults2();
+  });
+  telegramMovieForm.addEventListener("submit", (e) => __async(null, null, function* () {
+    var _a2, _b2;
     e.preventDefault();
     const title = telegramMovieName.value.trim();
     if (!title) {
@@ -8465,8 +9429,19 @@ if (telegramMovieForm) {
     }
     const mediaType = getTelegramMediaType2();
     const payload = { title, movieName: title, mediaType };
+    if (telegramPicked && telegramPicked.title === title && telegramPicked.mediaType === mediaType) {
+      if (telegramPickedLanguage == null) {
+        setStatus(telegramMovieStatus, 'Choose the audio language first (or "Any").', "error");
+        (_a2 = telegramTitlePicked == null ? void 0 : telegramTitlePicked.querySelector(".telegram-lang-chip")) == null ? void 0 : _a2.focus();
+        return;
+      }
+      if (telegramPicked.year) payload.year = telegramPicked.year;
+      if (telegramPicked.tmdbId) payload.tmdbId = telegramPicked.tmdbId;
+      if (telegramPickedLanguage) payload.language = telegramPickedLanguage;
+    }
+    hideTelegramTitleResults2();
     if (mediaType === "movie") {
-      payload.quality = telegramMovieQuality ? telegramMovieQuality.value : "Best";
+      payload.quality = "Best";
     } else {
       const season = Number(telegramSeason == null ? void 0 : telegramSeason.value);
       if (!Number.isInteger(season) || season < 1) {
@@ -8496,14 +9471,120 @@ if (telegramMovieForm) {
       });
       const body = yield r.json();
       if (!r.ok) throw new Error(body.error || "Could not add download.");
-      const label = ((_a2 = body.job) == null ? void 0 : _a2.movieName) || title;
+      const label = ((_b2 = body.job) == null ? void 0 : _b2.movieName) || title;
       telegramMovieName.value = "";
+      clearTelegramPick2();
       if (telegramSeason) telegramSeason.value = "";
       if (telegramEpisode) telegramEpisode.value = "";
-      setStatus(telegramMovieStatus, `Added "${label}" to the download queue.`, "ok");
+      setStatus(telegramMovieStatus, `Added "${label}" to the Add to Cinewave queue.`, "ok");
       yield loadTelegramJobs();
     } catch (err) {
       setStatus(telegramMovieStatus, err.message || "Could not add download.", "error");
+    }
+  }));
+  const ottView = document.querySelector("#ott-view");
+  const ottList = document.querySelector("#ott-list");
+  const ottLangs = document.querySelector("#ott-langs");
+  const OTT_GROUPS = [["te", "Telugu"], ["ta", "Tamil"], ["kn", "Kannada"], ["ml", "Malayalam"], ["hi", "Hindi"], ["en", "English"], ["other", "Others"]];
+  let ottWeek = 0;
+  let ottData = null;
+  let ottSeq = 0;
+  let ottSel = [];
+  try {
+    ottSel = JSON.parse(localStorage.getItem("cw-ott-langs") || "[]");
+  } catch (e) {
+    ottSel = [];
+  }
+  const ottGroup = (lang) => OTT_GROUPS.some(([k]) => k === lang) ? lang : "other";
+  const ottDay = (ymd) => {
+    const [y, m, d] = ymd.split("-").map(Number);
+    return new Date(y, m - 1, d).toLocaleDateString(void 0, { weekday: "short", day: "numeric", month: "short" });
+  };
+  function loadOtt() {
+    return __async(this, null, function* () {
+      const seq = ++ottSeq;
+      document.querySelector("#ott-week").textContent = ottWeek === 0 ? "This week" : ottWeek === -1 ? "Last week" : `${-ottWeek} weeks ago`;
+      document.querySelector("#ott-range").textContent = "";
+      document.querySelector("#ott-next").disabled = ottWeek >= 0;
+      document.querySelector("#ott-prev").disabled = ottWeek <= -8;
+      ottList.innerHTML = '<p class="access-empty">Loading releases…</p>';
+      try {
+        const r = yield fetch(`/api/telegram/ott-releases?week=${ottWeek}`);
+        const body = yield r.json().catch(() => ({}));
+        if (seq !== ottSeq) return;
+        if (!r.ok) throw new Error(body.error || "Could not load OTT releases.");
+        ottData = body;
+        document.querySelector("#ott-range").textContent = `${ottDay(body.from)} – ${ottDay(body.to)}`;
+        renderOtt2();
+      } catch (err) {
+        if (seq === ottSeq) ottList.innerHTML = `<p class="access-empty">${escapeHtml(err.message)}</p>`;
+      }
+    });
+  }
+  document.querySelectorAll(".add-mode [data-mode]").forEach((tab) => tab.addEventListener("click", () => {
+    const ott = tab.dataset.mode === "ott";
+    document.querySelectorAll(".add-mode [data-mode]").forEach((t) => t.setAttribute("aria-selected", String(t === tab)));
+    if (ottView) ottView.hidden = !ott;
+    telegramMovieForm.hidden = ott;
+    if (ott && !ottData) loadOtt();
+  }));
+  (_h = document.querySelector("#ott-prev")) == null ? void 0 : _h.addEventListener("click", () => {
+    ottWeek -= 1;
+    loadOtt();
+  });
+  (_i = document.querySelector("#ott-next")) == null ? void 0 : _i.addEventListener("click", () => {
+    ottWeek += 1;
+    loadOtt();
+  });
+  ottLangs == null ? void 0 : ottLangs.addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-lang]");
+    if (!b) return;
+    const k = b.dataset.lang;
+    ottSel = !k ? [] : ottSel.includes(k) ? ottSel.filter((x) => x !== k) : [...ottSel, k];
+    try {
+      localStorage.setItem("cw-ott-langs", JSON.stringify(ottSel));
+    } catch (e2) {
+    }
+    renderOtt2();
+  });
+  function ottAdd(it) {
+    return __async(this, null, function* () {
+      const payload = { title: it.title, movieName: it.title, mediaType: "movie", quality: "Best", tmdbId: it.tmdbId };
+      if (it.year) payload.year = it.year;
+      if (TMDB_LANG_NAMES[it.language]) payload.language = TMDB_LANG_NAMES[it.language];
+      const r = yield fetch("/api/telegram/jobs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const body = yield r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(body.error || "Could not add download.");
+      it.jobState = "queued";
+      renderOtt2();
+      loadTelegramJobs().catch(() => {
+      });
+    });
+  }
+  const ottState = (it) => it.inLibrary ? "In library" : it.jobState === "completed" ? "Downloaded" : it.jobState && it.jobState !== "failed" ? "In queue" : "";
+  ottList == null ? void 0 : ottList.addEventListener("click", (e) => __async(null, null, function* () {
+    const open = e.target.closest("button[data-info]");
+    const it0 = open && (ottData == null ? void 0 : ottData.items.find((x) => String(x.tmdbId) === open.dataset.info));
+    if (it0) {
+      openOttInfo2(it0);
+      return;
+    }
+    const b = e.target.closest("button[data-add]");
+    if (!b) return;
+    const it = ottData == null ? void 0 : ottData.items.find((x) => String(x.tmdbId) === b.dataset.add);
+    if (!it) return;
+    b.disabled = true;
+    b.textContent = "Adding…";
+    try {
+      yield ottAdd(it);
+    } catch (err) {
+      b.disabled = false;
+      b.textContent = "Try again";
+      b.insertAdjacentHTML("afterend", `<small class="ott-error">${escapeHtml(err.message || "Could not add download.")}</small>`);
     }
   }));
 }
@@ -8631,17 +9712,18 @@ loadSettings().then(() => {
   const folderSection2 = $("#folder-section");
   const visiblePanels = () => $$("#folder-section > details").filter((d) => !d.hidden);
   const SETTINGS_GROUPS = [
-    { label: "Manage", ids: ["requests-panel", "downloads-panel", "access-panel"] },
+    { label: "Manage", ids: ["requests-panel", "downloads-panel", "access-panel", "activity-panel"] },
     { label: "Set up", ids: ["folder-panel", "telegram-panel", "email-panel", "metadata-panel", "packaging-panel"] }
   ];
   const SETTINGS_ICONS = {
     "requests-panel": '<path fill="currentColor" fill-rule="evenodd" d="M3 6.75A1.75 1.75 0 0 1 4.75 5h10.5A1.75 1.75 0 0 1 17 6.75v1.4a.6.6 0 0 1-.44.58 1.3 1.3 0 0 0 0 2.54.6.6 0 0 1 .44.58v1.4A1.75 1.75 0 0 1 15.25 15H4.75A1.75 1.75 0 0 1 3 13.25v-1.4a.6.6 0 0 1 .44-.58 1.3 1.3 0 0 0 0-2.54.6.6 0 0 1-.44-.58v-1.4Zm1.75-.25a.25.25 0 0 0-.25.25v.96a2.8 2.8 0 0 1 0 4.58v.96c0 .14.11.25.25.25h10.5a.25.25 0 0 0 .25-.25v-.96a2.8 2.8 0 0 1 0-4.58v-.96a.25.25 0 0 0-.25-.25H4.75Z"/>',
-    "downloads-panel": '<path fill="currentColor" d="M10 2.75a.75.75 0 0 1 .75.75v7.69l2.72-2.72a.75.75 0 1 1 1.06 1.06l-4 4a.75.75 0 0 1-1.06 0l-4-4a.75.75 0 0 1 1.06-1.06l2.72 2.72V3.5a.75.75 0 0 1 .75-.75ZM3.5 13.25a.75.75 0 0 1 .75.75v1.25c0 .14.11.25.25.25h11a.25.25 0 0 0 .25-.25V14a.75.75 0 0 1 1.5 0v1.25A1.75 1.75 0 0 1 15.5 17h-11a1.75 1.75 0 0 1-1.75-1.75V14a.75.75 0 0 1 .75-.75Z"/>',
+    "downloads-panel": '<path fill="currentColor" d="M10 3.25a.75.75 0 0 1 .75.75v5.25H16a.75.75 0 0 1 0 1.5h-5.25V16a.75.75 0 0 1-1.5 0v-5.25H4a.75.75 0 0 1 0-1.5h5.25V4a.75.75 0 0 1 .75-.75Z"/>',
     "access-panel": '<path fill="currentColor" d="M7.5 3a3 3 0 1 0 0 6 3 3 0 0 0 0-6ZM6 6a1.5 1.5 0 1 1 3 0 1.5 1.5 0 0 1-3 0Zm7.5-1a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5Zm-1 2.5a1 1 0 1 1 2 0 1 1 0 0 1-2 0ZM2 15c0-2.48 2.47-4.25 5.5-4.25S13 12.52 13 15a.75.75 0 0 1-1.5 0c0-1.42-1.6-2.75-4-2.75S3.5 13.58 3.5 15A.75.75 0 0 1 2 15Zm11.5-3.5c2.32 0 4.5 1.3 4.5 3.5a.75.75 0 0 1-1.5 0c0-1.12-1.27-2-3-2a.75.75 0 0 1 0-1.5Z"/>',
     "folder-panel": '<path fill="currentColor" d="M2.75 5.25A1.75 1.75 0 0 1 4.5 3.5h3.13c.46 0 .9.18 1.24.51l1.12 1.12c.05.05.11.07.18.07h5.33a1.75 1.75 0 0 1 1.75 1.75v7.3a1.75 1.75 0 0 1-1.75 1.75H4.5a1.75 1.75 0 0 1-1.75-1.75v-9Zm1.75-.25a.25.25 0 0 0-.25.25v9c0 .14.11.25.25.25h11a.25.25 0 0 0 .25-.25v-7.3a.25.25 0 0 0-.25-.25h-5.33c-.46 0-.9-.18-1.24-.51L7.81 5.07A.25.25 0 0 0 7.63 5H4.5Z"/>',
     "telegram-panel": '<path fill="currentColor" d="M17.2 3.3a.9.9 0 0 0-.94-.14L2.9 8.5a.9.9 0 0 0 .05 1.69l3.3 1.08 1.27 4.06a.9.9 0 0 0 1.49.37l1.86-1.84 3.3 2.43a.9.9 0 0 0 1.42-.53l2.06-11.43a.9.9 0 0 0-.46-1.03ZM8.3 11.1l5.55-4.2-4.38 5.1-.33 2.07-.84-2.97Z"/>',
     "email-panel": '<path fill="currentColor" d="M3.75 4.5A1.75 1.75 0 0 0 2 6.25v7.5c0 .97.78 1.75 1.75 1.75h12.5c.97 0 1.75-.78 1.75-1.75v-7.5A1.75 1.75 0 0 0 16.25 4.5H3.75Zm-.25 2.1 6.1 4.06c.24.16.56.16.8 0L16.5 6.6v7.15a.25.25 0 0 1-.25.25H3.75a.25.25 0 0 1-.25-.25V6.6Zm12-.6L10 9.66 4.5 6h11Z"/>',
     "metadata-panel": '<path fill="currentColor" d="M10 2.75a.75.75 0 0 1 .67.42l1.83 3.7 4.09.6a.75.75 0 0 1 .41 1.28l-2.96 2.88.7 4.07a.75.75 0 0 1-1.09.79L10 14.57l-3.65 1.92a.75.75 0 0 1-1.09-.79l.7-4.07L3 8.75a.75.75 0 0 1 .42-1.28l4.08-.6 1.83-3.7A.75.75 0 0 1 10 2.75Zm0 2.44L8.67 7.88a.75.75 0 0 1-.56.41l-2.97.43 2.15 2.1c.18.17.26.42.22.66l-.51 2.96 2.65-1.4a.75.75 0 0 1 .7 0l2.65 1.4-.5-2.96a.75.75 0 0 1 .21-.66l2.15-2.1-2.97-.43a.75.75 0 0 1-.56-.41L10 5.19Z"/>',
+    "activity-panel": '<path fill="currentColor" d="M10 2.5a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15ZM4 10a6 6 0 1 1 12 0 6 6 0 0 1-12 0Zm6-3.25a.875.875 0 1 1 0 1.75.875.875 0 0 1 0-1.75ZM9.25 9.5a.75.75 0 0 1 1.5 0v4a.75.75 0 0 1-1.5 0v-4Z"/>',
     "packaging-panel": '<path fill="currentColor" d="M11.36 2.31a.75.75 0 0 1 .4.85L10.69 8h4.56a.75.75 0 0 1 .58 1.22l-6.5 8a.75.75 0 0 1-1.31-.64L9.08 12H4.75a.75.75 0 0 1-.58-1.22l6.25-8.25a.75.75 0 0 1 .94-.22ZM6.29 10.5h3.71a.75.75 0 0 1 .73.92l-.6 2.63 3.54-4.55h-3.92a.75.75 0 0 1-.73-.91l.65-2.94-3.38 4.85Z"/>'
   };
   const shell = $(".settings-shell");
@@ -8931,10 +10013,10 @@ function continueShelf(list, id = "continue") {
     entries: resumable.map((item) => ({ type: "item", item, resume: true }))
   };
 }
-function recentShelf(list, groupIndex, { id, title, sub, since = 0, min = 2, limit = 24 }) {
+function recentShelf(list, groupIndex, { id, kind, title, sub, since = 0, min = 2, limit = 24 }) {
   const newest = list.filter((item) => addedAt(item) >= since).sort((a, b) => addedAt(b) - addedAt(a));
   const entries = collapseSeries(newest, groupIndex).slice(0, limit);
-  return entries.length >= min ? { id, title, sub, entries } : null;
+  return entries.length >= min ? { id, kind, title, sub, entries } : null;
 }
 function topShelf(list, groupIndex, { id, title, sub, min = 3 }) {
   const heat = /* @__PURE__ */ new Map();
@@ -8972,37 +10054,40 @@ function buildShelves(list, entries) {
   const newest = [...list].sort((a, b) => addedAt(b) - addedAt(a));
   const shelves = [
     comingSoonShelf(list),
-    continueShelf(list),
-    recentShelf(list, groupIndex, { id: "recent", title: "Recently Added", sub: "New on Cinewave" }),
-    topShelf(list, groupIndex, { id: "top", title: "Top 10 on Cinewave", sub: "Most watched right now" })
+    continueShelf(list)
   ].filter(Boolean);
+  const cont = shelves.find((x) => x.id === "continue");
+  shelves.push(...[
+    becauseShelf(list, groupIndex, cont),
+    recentShelf(list, groupIndex, {
+      id: "added",
+      kind: "added",
+      title: "Just added",
+      sub: "New on Cinewave",
+      since: Date.now() - 14 * DAY_MS,
+      min: 1,
+      limit: 16
+    }),
+    topShelf(list, groupIndex, { id: "top", title: "Top 10 on Cinewave", sub: "Most watched right now" })
+  ].filter(Boolean));
   const series = entries.filter((e) => e.type === "series").map((e) => ({ type: "series", group: e.group, item: newestEpisode(e.group) })).sort((a, b) => addedAt(b.item) - addedAt(a.item));
   if (series.length) {
     shelves.push({ id: "series", title: "Web Series", sub: `${series.length} show${series.length === 1 ? "" : "s"}`, entries: series });
   }
-  const films = list.filter(isFilm).map((item) => ({ type: "item", item })).sort(compareQuality);
-  if (films.length) {
-    const rated = films.some((e) => ratingOf(e.item) > 0);
-    shelves.push({
-      id: "movies",
-      title: "Movies",
-      sub: rated ? "Highest rated first" : `${films.length} title${films.length === 1 ? "" : "s"}`,
-      entries: films
-    });
-  }
   const titles = collapseSeries(list.filter(isLibraryVideo), groupIndex);
-  shelves.push(...groupShelves(titles, (entry) => entryFacts(entry).genres || [], {
-    idPrefix: "genre",
-    title: (genre) => genre
-  }));
   if (activeLanguage === "all") {
     shelves.push(...groupShelves(titles, (entry) => itemLanguages(entryFacts(entry)), {
       idPrefix: "lang",
-      title: (lang) => `${lang} Movies & Series`,
-      limit: 4,
+      title: (lang) => `${lang} movies & series`,
+      limit: 3,
       minGroups: 2
     }));
   }
+  shelves.push(...groupShelves(titles, (entry) => entryFacts(entry).genres || [], {
+    idPrefix: "genre",
+    title: (genre) => genre,
+    limit: 4
+  }));
   for (const album of albumItems) {
     const inAlbum = newest.filter((item) => item.albumId === album.id);
     if (!inAlbum.length) continue;
@@ -9053,10 +10138,15 @@ function buildHeroSlide(entry, { fresh, index, total }) {
   img.decoding = "async";
   if (index === 0) img.fetchPriority = "high";
   else img.loading = "lazy";
-  img.src = isSeries ? `/backdrop/series/${encodeURIComponent(group.key)}` : `/backdrop/${item.id}`;
+  img.src = isSeries ? `/backdrop/series/${encodeURIComponent(group.key)}` : `/backdrop/${item.id}${item.thumbVersion ? `?v=${encodeURIComponent(item.thumbVersion)}` : ""}`;
   img.addEventListener("load", () => img.classList.add("is-ready"));
   img.addEventListener("error", () => slide.classList.add("no-art"));
-  art.append(img);
+  const picture = document.createElement("picture");
+  const tall = document.createElement("source");
+  tall.media = "(max-width: 760px)";
+  tall.srcset = `/thumb/${(isSeries ? group.episodes[0] : item).id}?v=poster&w=600`;
+  picture.append(tall, img);
+  art.append(picture);
   const scrim = document.createElement("div");
   scrim.className = "hero-scrim";
   scrim.setAttribute("aria-hidden", "true");
@@ -9073,7 +10163,7 @@ function buildHeroSlide(entry, { fresh, index, total }) {
   if (ratingOf(facts) > 0) {
     meta.push(`<span class="hero-rating"><svg viewBox="0 0 20 20" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M10 1.8l2.5 5.3 5.8.7-4.3 4 1.1 5.7L10 14.7l-5.1 2.8 1.1-5.7-4.3-4 5.8-.7L10 1.8Z"/></svg>${ratingOf(facts).toFixed(1)}</span>`);
   }
-  if (facts.certification) meta.push(`<span class="hero-cert">${escapeHtml(facts.certification)}</span>`);
+  if (certLabel(facts.certification)) meta.push(`<span class="hero-cert">${escapeHtml(certLabel(facts.certification))}</span>`);
   let kicker;
   if (fresh) kicker = isSeries ? "New episodes this week" : "New this week";
   else kicker = isSeries ? "Series · Recently added" : "Film · Recently added";
@@ -9093,6 +10183,7 @@ function buildHeroSlide(entry, { fresh, index, total }) {
         <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M8 5.5v13l11-6.5L8 5.5Z"/></svg>
         <span>${escapeHtml(playLabel)}</span>
       </button>
+      <span class="hero-mylist-slot"></span>
       <button type="button" class="hero-info hero-more">
         <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M10 2a8 8 0 1 1 0 16 8 8 0 0 1 0-16Zm0 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13ZM10 8.5c.41 0 .75.34.75.75v4a.75.75 0 0 1-1.5 0v-4c0-.41.34-.75.75-.75Zm0-3a1 1 0 1 1 0 2 1 1 0 0 1 0-2Z"/></svg>
         <span>More info</span>
@@ -9103,6 +10194,9 @@ function buildHeroSlide(entry, { fresh, index, total }) {
     if (isSeries) playEpisode(group, item);
     else inlinePlayer(item);
   });
+  const listBtn = myListButton(myListRefFor(item));
+  listBtn.classList.add("hero-mylist");
+  body.querySelector(".hero-mylist-slot").replaceWith(listBtn);
   body.querySelector(".hero-more").addEventListener("click", () => {
     if (isSeries) openSeriesSheet(group);
     else openInfoSheet(item);
@@ -9622,7 +10716,158 @@ function clearBrowseHome() {
   rememberShelfScroll();
   browseRoot.innerHTML = "";
   browseRoot.hidden = true;
-  document.body.classList.remove("is-browsing");
+  document.body.classList.remove("is-browsing", "home-hero");
+}
+function buildContinueWide(shelf, groupIndex) {
+  const section = document.createElement("section");
+  section.className = "cw";
+  section.setAttribute("aria-labelledby", "shelf-continue");
+  section.innerHTML = '<div class="home-head"><h3 id="shelf-continue">Continue watching</h3></div>';
+  const grid = document.createElement("div");
+  grid.className = "cw-grid";
+  grid.setAttribute("role", "list");
+  shelf.entries.forEach(({ item }) => {
+    const group = isEpisode(item) ? groupIndex.get(item.series.key) : null;
+    const title = group ? group.title : displayTitle(item);
+    const art = group && item.series && group.episodes.some((e) => e.seriesBackdrop) ? `/backdrop/series/${encodeURIComponent(group.key)}` : item.hasBackdrop ? `/backdrop/${item.id}${item.thumbVersion ? `?v=${encodeURIComponent(item.thumbVersion)}` : ""}` : `/thumb/${item.id}`;
+    const pct = Math.round(Math.min(1, Math.max(0, watchedFraction(item.id))) * 100);
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "cw-card";
+    card.setAttribute("role", "listitem");
+    card.setAttribute("aria-label", `Resume ${title}, ${shelfDetail(item, { resume: true })}`);
+    card.innerHTML = `
+      <img src="${escapeHtml(art)}" alt="" loading="lazy" decoding="async">
+      <span class="cw-shade" aria-hidden="true"></span>
+      <span class="cw-play" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M8 5.5v13l11-6.5L8 5.5Z"/></svg></span>
+      <span class="cw-text"><b>${escapeHtml(title)}</b><small>${escapeHtml(shelfDetail(item, { resume: true }))}</small></span>
+      <span class="cw-bar" aria-hidden="true"><i style="width:${pct}%"></i></span>`;
+    card.addEventListener("click", () => {
+      if (document.querySelector(".nf-player")) return;
+      if (group) playEpisode(group, item);
+      else inlinePlayer(item);
+    });
+    grid.append(card);
+  });
+  section.append(grid);
+  return section;
+}
+function requestTile() {
+  const request = document.querySelector("#request-btn");
+  const add = document.querySelector("#open-downloads");
+  const target = request && !request.hidden && request || add && !add.hidden && add;
+  if (!target) return null;
+  const cell = document.createElement("div");
+  cell.className = "shelf-cell";
+  cell.setAttribute("role", "listitem");
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "request-tile";
+  b.innerHTML = '<span class="request-tile-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22"><path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" d="M12 5v14M5 12h14"/></svg></span><b>Can’t find a movie?</b><small>Request it and we’ll add it</small>';
+  b.addEventListener("click", () => target.click());
+  cell.append(b);
+  return cell;
+}
+function buildJustAdded(shelf) {
+  const section = buildShelf(shelf);
+  const now = Date.now();
+  section.querySelectorAll(".shelf-track > .shelf-cell").forEach((cell, i) => {
+    var _a2;
+    const entry = shelf.entries[i];
+    if (!entry) return;
+    const when = entry.type === "series" ? addedAt(newestEpisode(entry.group)) : addedAt(entry.item);
+    const badge = HomeLogic.addedBadge(when, now);
+    if (!badge) return;
+    let flag = cell.querySelector(".tile-flag");
+    if (!flag) {
+      flag = document.createElement("span");
+      flag.className = "tile-flag";
+      (_a2 = cell.querySelector(".preview")) == null ? void 0 : _a2.append(flag);
+    }
+    flag.textContent = badge === "TODAY" ? "Today" : "New";
+    flag.classList.toggle("is-today", badge === "TODAY");
+  });
+  const tile = requestTile();
+  if (tile) section.querySelector(".shelf-track").append(tile);
+  return section;
+}
+const HOME_MOODS = [
+  { id: "feel", name: "Feel-good", genres: ["Comedy", "Family", "Music", "Animation"], icon: '<circle cx="12" cy="12" r="9"/><path d="M8 14.5a5 5 0 0 0 8 0M9 9.5h.01M15 9.5h.01"/>' },
+  { id: "edge", name: "Edge of your seat", genres: ["Thriller", "Action", "Crime", "Mystery"], icon: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>' },
+  { id: "date", name: "Date night", genres: ["Romance"], icon: '<path d="M12 20s-7-4.5-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.5-7 10-7 10z"/>' },
+  { id: "laugh", name: "Laugh out loud", genres: ["Comedy"], icon: '<circle cx="12" cy="12" r="9"/><path d="M7.5 13h9a4.5 4.5 0 0 1-9 0zM8.5 9l1.5-1 1.5 1M12.5 9l1.5-1 1.5 1"/>' },
+  { id: "epic", name: "Epic stories", genres: ["Adventure", "Fantasy", "History", "War"], icon: '<path d="m2 20 7-12 4 6 3-4 6 10z"/><circle cx="17" cy="6" r="2"/>' },
+  { id: "mind", name: "Mind-bending", genres: ["Science Fiction", "Mystery"], icon: '<path d="M12 12a1.5 1.5 0 1 1 1.5-1.5A3 3 0 0 1 10.5 14 4.5 4.5 0 0 1 6 9.5 6 6 0 0 1 12 3.5a7.5 7.5 0 0 1 7.5 7.5A9 9 0 0 1 10.5 20"/>' }
+];
+let openMoodId = "";
+function buildMoodTiles(titles) {
+  const moods = HOME_MOODS.map((m) => __spreadProps(__spreadValues({}, m), { entries: titles.filter((e) => (entryFacts(e).genres || []).some((g) => m.genres.includes(g))).sort(compareQuality) })).filter((m) => m.entries.length >= 3);
+  if (moods.length < 2) return null;
+  const section = document.createElement("section");
+  section.className = "moods-sec";
+  section.setAttribute("aria-labelledby", "moods-title");
+  section.innerHTML = '<div class="home-head"><h3 id="moods-title">What are you in the mood for?</h3></div>';
+  const grid = document.createElement("div");
+  grid.className = "moods";
+  const slot = document.createElement("div");
+  slot.className = "moods-open";
+  const open = (m, btn) => {
+    const same = openMoodId === m.id;
+    openMoodId = same ? "" : m.id;
+    grid.querySelectorAll(".mood").forEach((b) => b.setAttribute("aria-expanded", String(b === btn && !same)));
+    slot.replaceChildren();
+    if (!same) slot.append(buildShelf({ id: `mood:${m.id}`, title: m.name, sub: `${m.entries.length} titles`, entries: m.entries }));
+  };
+  moods.forEach((m) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = `mood mood--${m.id}`;
+    b.setAttribute("aria-expanded", "false");
+    b.innerHTML = `<svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true">${m.icon}</svg><span>${escapeHtml(m.name)}</span>`;
+    b.addEventListener("click", () => open(m, b));
+    grid.append(b);
+    if (openMoodId === m.id) {
+      openMoodId = "";
+      open(m, b);
+    }
+  });
+  section.append(grid, slot);
+  return section;
+}
+function buildHomeChips(titles) {
+  const wrap = document.createElement("div");
+  wrap.className = "home-chips";
+  const chip = (label, onClick, cls = "") => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = `home-chip ${cls}`.trim();
+    b.innerHTML = label;
+    b.addEventListener("click", onClick);
+    wrap.append(b);
+  };
+  if (titles.length) {
+    chip('<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="4"/><circle cx="8.5" cy="8.5" r="1.2"/><circle cx="15.5" cy="15.5" r="1.2"/><circle cx="12" cy="12" r="1.2"/></svg><span>Surprise me</span>', () => {
+      const e = titles[Math.floor(Math.random() * titles.length)];
+      if (e.type === "series") openSeriesSheet(e.group);
+      else openInfoSheet(e.item);
+    }, "is-hot");
+  }
+  const tabs = [...document.querySelectorAll("#primary-nav .primary-nav-link[data-tab]")].filter((b) => b.dataset.tab !== "home" && !b.hidden);
+  tabs.forEach((t) => chip(escapeHtml(t.dataset.tab === "languages" ? "Languages" : t.textContent.trim()), () => t.click()));
+  return wrap.children.length ? wrap : null;
+}
+function becauseShelf(list, groupIndex, cont) {
+  var _a2;
+  const seed = cont && cont.entries[0];
+  if (!seed) return null;
+  const seedFacts = entryFacts(seed);
+  const genres = seedFacts.genres || [];
+  if (!genres.length) return null;
+  const watching = new Set(cont.entries.map((e) => entryKey(e)));
+  const titles = collapseSeries(list.filter(isLibraryVideo), groupIndex).filter((e) => !watching.has(entryKey(e)) && (entryFacts(e).genres || []).some((g) => genres.includes(g))).sort(compareQuality).slice(0, 16);
+  if (titles.length < 3) return null;
+  const name = seed.type === "series" ? seed.group.title : isEpisode(seed.item) ? ((_a2 = groupIndex.get(seed.item.series.key)) == null ? void 0 : _a2.title) || displayTitle(seed.item) : displayTitle(seed.item);
+  return { id: "because", title: `Because you watched ${name}`, sub: "", entries: titles };
 }
 function renderBrowseHome(list, entries) {
   if (!browseRoot) return;
@@ -9632,7 +10877,24 @@ function renderBrowseHome(list, entries) {
   heroTrailerStop();
   const { slides, fresh } = pickHeroEntries(list, entries);
   if (slides.length) frag.append(buildHero(slides, { fresh }));
-  for (const shelf of buildShelves(list, entries)) frag.append(buildShelf(shelf));
+  document.body.classList.toggle("home-hero", slides.length > 0);
+  const groupIndex = seriesIndexOf(entries);
+  const titles = collapseSeries(list.filter((i) => isLibraryVideo(i) && !stillEncoding(i)), groupIndex);
+  const chips = buildHomeChips(titles);
+  if (chips) frag.append(chips);
+  for (const shelf of buildShelves(list, entries)) {
+    if (shelf.id === "continue") frag.append(buildContinueWide(shelf, groupIndex));
+    else if (shelf.kind === "added") frag.append(buildJustAdded(shelf));
+    else frag.append(buildShelf(shelf));
+    if (shelf.id === "top") {
+      const moods = buildMoodTiles(titles);
+      if (moods) frag.append(moods);
+    }
+  }
+  if (!frag.querySelector(".moods-sec")) {
+    const moods = buildMoodTiles(titles);
+    if (moods) frag.append(moods);
+  }
   browseRoot.replaceChildren(frag);
   browseRoot.hidden = false;
   document.body.classList.add("is-browsing");
@@ -9679,7 +10941,50 @@ function syncPrimaryNav() {
     else link.removeAttribute("aria-current");
   });
   document.body.dataset.tab = activeTab;
+  syncTabbar(videos.length > 0, searching);
 }
+function syncTabbar(show, searching) {
+  if (!tabbar) return;
+  tabbar.hidden = !show;
+  document.body.classList.toggle("has-tabbar", show);
+  const searchOpen = searching || document.body.classList.contains("m-search");
+  tabbar.querySelectorAll("[data-tabbar]").forEach((b) => {
+    const k = b.dataset.tabbar;
+    if (k === "theatre") b.hidden = !document.querySelector("#theatre-btn") || document.querySelector("#theatre-btn").hidden;
+    const on = k === "search" ? searchOpen : !searchOpen && k === activeTab;
+    b.classList.toggle("is-active", on);
+    if (on) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
+  });
+}
+tabbar == null ? void 0 : tabbar.addEventListener("click", (e) => {
+  var _a2, _b2;
+  const b = e.target.closest("[data-tabbar]");
+  if (!b) return;
+  const k = b.dataset.tabbar;
+  if (k === "theatre") {
+    (_a2 = document.querySelector("#theatre-btn")) == null ? void 0 : _a2.click();
+    return;
+  }
+  if (k === "search") {
+    document.body.classList.add("m-search");
+    const input = document.querySelector("#library-search-input");
+    input == null ? void 0 : input.focus();
+    window.scrollTo({ top: 0 });
+    syncTabbar(true, Boolean(searchQuery.trim()));
+    return;
+  }
+  document.body.classList.remove("m-search");
+  (_b2 = primaryNav == null ? void 0 : primaryNav.querySelector(`[data-tab="${k}"]`)) == null ? void 0 : _b2.click();
+  syncTabbar(true, Boolean(searchQuery.trim()));
+});
+(_j = document.querySelector("#library-search-input")) == null ? void 0 : _j.addEventListener("blur", () => {
+  if (searchQuery.trim()) return;
+  setTimeout(() => {
+    document.body.classList.remove("m-search");
+    syncTabbar(!(tabbar == null ? void 0 : tabbar.hidden), false);
+  }, 150);
+});
 primaryNav == null ? void 0 : primaryNav.addEventListener("click", (e) => {
   const link = e.target.closest("[data-tab]");
   if (!link) return;
@@ -9696,7 +11001,7 @@ primaryNav == null ? void 0 : primaryNav.addEventListener("click", (e) => {
   else renderLibrary();
   window.scrollTo(0, 0);
 });
-(_i = document.querySelector(".topbar .brand")) == null ? void 0 : _i.addEventListener("click", () => storageSet(TAB_KEY, "home"));
+(_k = document.querySelector(".topbar .brand")) == null ? void 0 : _k.addEventListener("click", () => storageSet(TAB_KEY, "home"));
 function loadMyList() {
   return __async(this, null, function* () {
     try {
@@ -9880,28 +11185,6 @@ function renderKindPage(frag, pool, kind) {
     entries: titles
   };
 }
-function renderNewPage(frag, pool) {
-  const videos = pool.filter(isLibraryVideo);
-  const all = groupSeries(videos);
-  const groupIndex = seriesIndexOf(all);
-  frag.append(tabHead("New & Popular"));
-  appendHero(frag, videos, all);
-  const now = Date.now();
-  const likesOf = (entry) => entryItems(entry).reduce((sum, item) => sum + (Number(item.likes) || 0), 0);
-  const liked = all.filter((e) => likesOf(e) > 0).sort((a, b) => likesOf(b) - likesOf(a) || compareQuality(a, b)).slice(0, 20);
-  const acclaimed = all.filter((e) => ratingOf(entryFacts(e)) >= 7).sort(compareQuality).slice(0, 20);
-  const shelves = [
-    recentShelf(videos, groupIndex, { id: "new:week", title: "New on Cinewave", sub: "Added this week", since: now - NEW_WINDOW_MS, min: 1 }),
-    topShelf(videos.filter(isFilm), groupIndex, { id: "new:top-movies", title: "Top 10 Movies", sub: "Most watched right now" }),
-    topShelf(videos.filter(isEpisode), groupIndex, { id: "new:top-series", title: "Top 10 Series", sub: "Most watched right now" }),
-    recentShelf(videos, groupIndex, { id: "new:month", title: "Recently Added", sub: "The last 30 days", since: now - MONTH_MS }) || recentShelf(videos, groupIndex, { id: "new:month", title: "Recently Added", sub: "Latest arrivals" }),
-    liked.length >= 3 ? { id: "new:liked", title: "Most Liked", sub: "What viewers here loved", entries: liked } : null,
-    acclaimed.length >= 3 ? { id: "new:acclaimed", title: "Critically Acclaimed", sub: "Rated 7 and up", entries: acclaimed } : null
-  ].filter(Boolean);
-  if (shelves.length) appendShelves(frag, shelves);
-  else frag.append(tabEmpty("Nothing new yet", "New arrivals and the most watched titles will show up here."));
-  return { hidden: true, entries: [] };
-}
 function renderMyListPage(frag, pool) {
   const byRef = new Map(groupSeries(pool.filter(isLibraryVideo)).map((e) => [entryKey(e), e]));
   const entries = [...myList.keys()].map((ref) => byRef.get(ref)).filter(Boolean);
@@ -9926,7 +11209,8 @@ const LANG_SORTS = [
 function languagesOf(item, mode) {
   if (mode === "original") {
     const original = item.originalLanguage || item.language;
-    return original ? [original] : [];
+    if (!original || !audioLanguagesOf(item).includes(original)) return [];
+    return [original];
   }
   if (mode === "dubbed") return itemLanguages(item).filter((lang) => isDubbedForLanguage(item, lang));
   return itemLanguages(item);
@@ -9982,6 +11266,7 @@ function renderLanguagesPage(frag, pool) {
 }
 function renderTabPage() {
   if (!browseRoot) return;
+  document.body.classList.remove("home-hero");
   closeAllTileMenus();
   rememberShelfScroll();
   stopHeroAuto();
@@ -9995,7 +11280,6 @@ function renderTabPage() {
   const frag = document.createDocumentFragment();
   let grid;
   if (activeTab === "series" || activeTab === "movies") grid = renderKindPage(frag, pool, activeTab);
-  else if (activeTab === "new") grid = renderNewPage(frag, pool);
   else if (activeTab === "mylist") grid = renderMyListPage(frag, pool);
   else grid = renderLanguagesPage(frag, pool);
   browseRoot.replaceChildren(frag);

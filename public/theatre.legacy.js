@@ -1630,6 +1630,14 @@ const Theatre = (() => {
     chevron: '<svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M5.22 7.72a.75.75 0 0 1 1.06 0L10 11.44l3.72-3.72a.75.75 0 1 1 1.06 1.06l-4.25 4.25a.75.75 0 0 1-1.06 0L5.22 8.78a.75.75 0 0 1 0-1.06Z"/></svg>'
   };
   const myMediaOn = () => micOn || camOn;
+  const voiceDiag = (extra) => {
+    var _a;
+    try {
+      const body = JSON.stringify({ kind: "theatre-voice", url: (room == null ? void 0 : room.code) || "", ua: navigator.userAgent, extra });
+      (_a = navigator.sendBeacon) == null ? void 0 : _a.call(navigator, "/api/client-diag", new Blob([body], { type: "application/json" }));
+    } catch (e) {
+    }
+  };
   const memberById = (id) => ((room == null ? void 0 : room.members) || []).find((m) => m.id === id) || null;
   const canUseMedia = () => {
     var _a;
@@ -1791,10 +1799,16 @@ const Theatre = (() => {
     const track = kind === "audio" ? s.getAudioTracks()[0] : s.getVideoTracks()[0];
     if (!localStream) localStream = new MediaStream();
     localStream.addTrack(track);
-    track.addEventListener("ended", () => {
-      if (kind === "audio" && micOn) setMic(false, { silent: true });
+    track.addEventListener("mute", () => voiceDiag(`local ${kind} muted`));
+    track.addEventListener("unmute", () => voiceDiag(`local ${kind} unmuted`));
+    track.addEventListener("ended", () => __async(null, null, function* () {
+      voiceDiag(`local ${kind} ended`);
+      if (kind === "audio" && micOn) {
+        yield setMic(false, { silent: true });
+        setMic(true, { silent: true });
+      }
       if (kind === "video" && camOn) setCam(false, { silent: true });
-    });
+    }));
     return track;
   });
   const dropTrack = (kind) => {
@@ -1839,6 +1853,7 @@ const Theatre = (() => {
     return `Could not start the ${kind === "audio" ? "microphone" : "camera"}`;
   };
   const setMic = (_0, ..._1) => __async(null, [_0, ..._1], function* (on, { silent = false } = {}) {
+    if (mediaBusy) voiceDiag("mic toggle ignored: busy");
     if (!canUseMedia() || mediaBusy) return;
     mediaBusy = true;
     renderDock();
@@ -1849,11 +1864,15 @@ const Theatre = (() => {
       } else dropTrack("audio");
       micOn = on;
       avUnlocked = true;
+      if (on) {
+        for (const [id, p] of [...peers]) if (["failed", "disconnected"].includes(p.pc.iceConnectionState)) closePeer(id, { silentBye: true });
+      }
       syncSenders();
       reconcilePeers();
       if (!silent) toast(on ? "Microphone on" : "Microphone off", 1400);
     } catch (err) {
       micOn = false;
+      voiceDiag(`mic failed: ${(err == null ? void 0 : err.name) || err}`);
       toast(explainMediaError(err, "audio"), 4e3);
     } finally {
       mediaBusy = false;
@@ -1890,6 +1909,9 @@ const Theatre = (() => {
   });
   const toggleMic = () => setMic(!micOn);
   const toggleCam = () => setCam(!camOn);
+  const PEER_RECOVER_MS = 2e4;
+  let lastSid = 0;
+  const isIceUp = (pc) => pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed";
   const sendSignal = (to, data) => {
     if (!room) return;
     fetch(`/api/theatre/${room.code}/signal`, {
@@ -1900,7 +1922,7 @@ const Theatre = (() => {
     }).catch(() => {
     });
   };
-  const peerFor = (id) => {
+  const peerFor = (id, sameSid = 0) => {
     let p = peers.get(id);
     if (p && p.pc && p.pc.signalingState !== "closed") return p;
     if (p) closePeer(id, { silentBye: true });
@@ -1908,6 +1930,10 @@ const Theatre = (() => {
     p = {
       id,
       pc,
+      sid: sameSid || (lastSid = Math.max(Date.now(), lastSid + 1)),
+      remoteSid: 0,
+      // the other side's connection this one is paired with
+      recoverTimer: 0,
       polite: String(me.id || "") < String(id),
       // the lexically-smaller id yields on glare
       makingOffer: false,
@@ -1918,14 +1944,30 @@ const Theatre = (() => {
       level: 0
     };
     peers.set(id, p);
+    const armRecovery = () => {
+      if (isIceUp(pc)) {
+        clearTimeout(p.recoverTimer);
+        p.recoverTimer = 0;
+        return;
+      }
+      if (p.recoverTimer) return;
+      p.recoverTimer = setTimeout(() => {
+        p.recoverTimer = 0;
+        if (peers.get(id) !== p || isIceUp(pc)) return;
+        voiceDiag(`peer ${id}: rebuilding after ${pc.iceConnectionState}`);
+        closePeer(id, { silentBye: true });
+        if (myMediaOn()) peerFor(id);
+      }, p.polite ? PEER_RECOVER_MS * 2 : PEER_RECOVER_MS);
+    };
+    armRecovery();
     pc.onicecandidate = ({ candidate }) => {
-      if (candidate) sendSignal(id, { candidate });
+      if (candidate) sendSignal(id, { sid: p.sid, candidate });
     };
     pc.onnegotiationneeded = () => __async(null, null, function* () {
       try {
         p.makingOffer = true;
         yield pc.setLocalDescription();
-        sendSignal(id, { description: pc.localDescription });
+        sendSignal(id, { sid: p.sid, description: pc.localDescription });
       } catch (err) {
         console.warn("Theatre: offer failed", err);
       } finally {
@@ -1945,12 +1987,15 @@ const Theatre = (() => {
       renderStrip();
     };
     pc.oniceconnectionstatechange = () => {
-      if (pc.iceConnectionState === "failed") {
+      const st = pc.iceConnectionState;
+      if (st !== "new") voiceDiag(`peer ${id}: ice ${st}`);
+      if (st === "failed") {
         try {
           pc.restartIce();
         } catch (e) {
         }
       }
+      armRecovery();
       renderStrip();
     };
     pc.onconnectionstatechange = () => {
@@ -1969,7 +2014,8 @@ const Theatre = (() => {
     const p = peers.get(id);
     if (!p) return;
     peers.delete(id);
-    if (!silentBye) sendSignal(id, { bye: true });
+    clearTimeout(p.recoverTimer);
+    if (!silentBye) sendSignal(id, { sid: p.sid, bye: true });
     try {
       p.pc.ontrack = null;
       p.pc.onicecandidate = null;
@@ -1986,19 +2032,35 @@ const Theatre = (() => {
     renderStrip();
   };
   const onSignal = (_0) => __async(null, [_0], function* ({ from, data }) {
+    var _a;
     if (!room || !from || !data || from === me.id) return;
+    const sid = Number(data.sid) || 0;
     if (data.bye) {
-      closePeer(from, { silentBye: true });
+      if (!(sid && sid < (((_a = peers.get(from)) == null ? void 0 : _a.remoteSid) || 0))) closePeer(from, { silentBye: true });
       return;
     }
-    const p = peerFor(from);
-    const pc = p.pc;
+    let p = peerFor(from);
+    if (sid && sid < p.remoteSid) return;
+    if (sid && p.remoteSid && sid > p.remoteSid) {
+      voiceDiag(`peer ${from}: replaced by the other side`);
+      closePeer(from, { silentBye: true });
+      p = peerFor(from);
+    }
+    if (sid) p.remoteSid = sid;
+    let pc = p.pc;
     try {
       if (data.description) {
         const desc = data.description;
         const collision = desc.type === "offer" && (p.makingOffer || pc.signalingState !== "stable");
         p.ignoreOffer = !p.polite && collision;
         if (p.ignoreOffer) return;
+        if (collision && !pc.currentRemoteDescription) {
+          const { sid: keep, remoteSid } = p;
+          closePeer(from, { silentBye: true });
+          p = peerFor(from, keep);
+          p.remoteSid = remoteSid;
+          pc = p.pc;
+        }
         yield pc.setRemoteDescription(desc);
         for (const c of p.pendingCandidates.splice(0)) {
           try {
@@ -2008,7 +2070,7 @@ const Theatre = (() => {
         }
         if (desc.type === "offer") {
           yield pc.setLocalDescription();
-          sendSignal(from, { description: pc.localDescription });
+          sendSignal(from, { sid: p.sid, description: pc.localDescription });
         }
       } else if (data.candidate) {
         if (!pc.remoteDescription) {
@@ -2023,17 +2085,21 @@ const Theatre = (() => {
       }
     } catch (err) {
       console.warn("Theatre: signal failed", err);
+      voiceDiag(`signal failed: ${(err == null ? void 0 : err.message) || err}`);
     }
   });
   const reconcilePeers = () => {
     if (!room || !me.id) return;
     const live = /* @__PURE__ */ new Set();
     for (const m of room.members || []) {
-      if (m.id === me.id || m.connected === false) continue;
-      const theyShare = m.mic || m.cam;
-      if (myMediaOn() || theyShare || peers.has(m.id)) {
+      if (m.id === me.id) continue;
+      if (peers.has(m.id)) {
         live.add(m.id);
-        if (!peers.has(m.id) && myMediaOn()) peerFor(m.id);
+        continue;
+      }
+      if (m.connected !== false && myMediaOn()) {
+        live.add(m.id);
+        peerFor(m.id);
       }
     }
     for (const id of [...peers.keys()]) if (!live.has(id)) closePeer(id);
@@ -2094,7 +2160,7 @@ const Theatre = (() => {
     if (myMediaOn()) rows.push({ id: me.id, local: true, stream: localStream, mic: micOn, cam: camOn, member: memberById(me.id) || { id: me.id, name: "You", initials: "Me", hue: 210 } });
     for (const [id, p] of peers) {
       const m = memberById(id);
-      if (!m || m.connected === false) continue;
+      if (!m) continue;
       const hasTracks = p.stream && p.stream.getTracks().some((t) => t.readyState === "live");
       if (!(m.mic || m.cam || hasTracks)) continue;
       rows.push({ id, local: false, stream: p.stream, mic: m.mic, cam: m.cam, member: m, peer: p });
@@ -2104,7 +2170,7 @@ const Theatre = (() => {
     av.strip.querySelector(".th-strip-toggle").title = stripCollapsed ? "Show faces" : "Hide faces";
     const seen = /* @__PURE__ */ new Set();
     rows.forEach((r, i) => {
-      var _a, _b, _c;
+      var _a, _b, _c, _d;
       seen.add(r.id);
       let tile = tileFor(r.id);
       if (!tile) {
@@ -2117,13 +2183,17 @@ const Theatre = (() => {
         const pr = (_a = video.play) == null ? void 0 : _a.call(video);
         if (pr && pr.catch) pr.catch(() => {
         });
+      } else if (video.paused && r.stream) {
+        const pr = (_b = video.play) == null ? void 0 : _b.call(video);
+        if (pr && pr.catch) pr.catch(() => {
+        });
       }
       const videoLive = Boolean(r.stream && r.stream.getVideoTracks().some((t) => t.readyState === "live" && !t.muted)) && (r.local ? camOn : r.cam !== false);
       tile.classList.toggle("has-video", videoLive);
       tile.classList.toggle("is-muted", !r.mic);
       tile.querySelector(".th-tile-name").textContent = r.local ? "You" : r.member.name;
       tile.style.order = String(i);
-      const st = (_c = (_b = r.peer) == null ? void 0 : _b.pc) == null ? void 0 : _c.connectionState;
+      const st = (_d = (_c = r.peer) == null ? void 0 : _c.pc) == null ? void 0 : _d.connectionState;
       tile.classList.toggle("is-connecting", Boolean(r.peer) && st !== "connected" && st !== "completed");
     });
     for (const t of [...av.tiles.children]) {
@@ -2325,6 +2395,12 @@ const Theatre = (() => {
   window.addEventListener("hashchange", () => {
     const code = (String(location.hash || "").match(/^#theatre=([A-Za-z0-9]{6})$/i) || [])[1];
     if (code && !active()) openEntry({ code: code.toUpperCase() });
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible" || !room) return;
+    renderStrip();
+    const t = localStream == null ? void 0 : localStream.getAudioTracks()[0];
+    if (micOn && t && t.muted) setMic(false, { silent: true }).then(() => setMic(true, { silent: true }));
   });
   window.addEventListener("pagehide", () => {
     var _a, _b;

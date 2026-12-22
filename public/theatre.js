@@ -1497,6 +1497,13 @@ const Theatre = (() => {
   };
 
   const myMediaOn = () => micOn || camOn;
+  // Voice failures happen on other people's phones: leave a trail in data/client-diag.log.
+  const voiceDiag = (extra) => {
+    try {
+      const body = JSON.stringify({ kind: 'theatre-voice', url: room?.code || '', ua: navigator.userAgent, extra });
+      navigator.sendBeacon?.('/api/client-diag', new Blob([body], { type: 'application/json' }));
+    } catch { /* ignore */ }
+  };
   const memberById = (id) => (room?.members || []).find((m) => m.id === id) || null;
   const canUseMedia = () => Boolean(navigator.mediaDevices?.getUserMedia && window.RTCPeerConnection && window.isSecureContext);
 
@@ -1642,9 +1649,13 @@ const Theatre = (() => {
     const track = kind === 'audio' ? s.getAudioTracks()[0] : s.getVideoTracks()[0];
     if (!localStream) localStream = new MediaStream();
     localStream.addTrack(track);
-    track.addEventListener('ended', () => {
-      // Device unplugged / permission revoked — reflect it honestly.
-      if (kind === 'audio' && micOn) setMic(false, { silent: true });
+    track.addEventListener('mute', () => voiceDiag(`local ${kind} muted`));
+    track.addEventListener('unmute', () => voiceDiag(`local ${kind} unmuted`));
+    track.addEventListener('ended', async () => {
+      voiceDiag(`local ${kind} ended`);
+      // Device unplugged / permission revoked — reflect it honestly. The mic also gets
+      // here when the OS takes it away (a call on iPhone), so try to win it back once.
+      if (kind === 'audio' && micOn) { await setMic(false, { silent: true }); setMic(true, { silent: true }); }
       if (kind === 'video' && camOn) setCam(false, { silent: true });
     });
     return track;
@@ -1683,6 +1694,7 @@ const Theatre = (() => {
   };
 
   const setMic = async (on, { silent = false } = {}) => {
+    if (mediaBusy) voiceDiag('mic toggle ignored: busy');
     if (!canUseMedia() || mediaBusy) return;
     mediaBusy = true; renderDock();
     try {
@@ -1690,11 +1702,14 @@ const Theatre = (() => {
       else dropTrack('audio');
       micOn = on;
       avUnlocked = true;
+      // Turning the mic on is what people try when voice is dead: make it actually reconnect.
+      if (on) for (const [id, p] of [...peers]) if (['failed', 'disconnected'].includes(p.pc.iceConnectionState)) closePeer(id, { silentBye: true });
       syncSenders();
       reconcilePeers();
       if (!silent) toast(on ? 'Microphone on' : 'Microphone off', 1400);
     } catch (err) {
       micOn = false;
+      voiceDiag(`mic failed: ${err?.name || err}`);
       toast(explainMediaError(err, 'audio'), 4000);
     } finally {
       mediaBusy = false;
@@ -1724,6 +1739,10 @@ const Theatre = (() => {
   const toggleCam = () => setCam(!camOn);
 
   // ——— WebRTC mesh (perfect negotiation) ———
+  const PEER_RECOVER_MS = 20000;   // this long without a working link → start the connection over
+  let lastSid = 0;                 // every connection gets a newer id than the one it replaces
+  const isIceUp = (pc) => pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed';
+
   const sendSignal = (to, data) => {
     if (!room) return;
     fetch(`/api/theatre/${room.code}/signal`, {
@@ -1734,7 +1753,7 @@ const Theatre = (() => {
     }).catch(() => {});
   };
 
-  const peerFor = (id) => {
+  const peerFor = (id, sameSid = 0) => {
     let p = peers.get(id);
     if (p && p.pc && p.pc.signalingState !== 'closed') return p;
     if (p) closePeer(id, { silentBye: true });
@@ -1742,6 +1761,9 @@ const Theatre = (() => {
     p = {
       id,
       pc,
+      sid: sameSid || (lastSid = Math.max(Date.now(), lastSid + 1)),
+      remoteSid: 0,                  // the other side's connection this one is paired with
+      recoverTimer: 0,
       polite: String(me.id || '') < String(id),  // the lexically-smaller id yields on glare
       makingOffer: false,
       ignoreOffer: false,
@@ -1751,12 +1773,26 @@ const Theatre = (() => {
       level: 0,
     };
     peers.set(id, p);
-    pc.onicecandidate = ({ candidate }) => { if (candidate) sendSignal(id, { candidate }); };
+    // Any link that isn't up gets started over. The polite side waits longer so the two
+    // don't start over in the same instant and collide again.
+    const armRecovery = () => {
+      if (isIceUp(pc)) { clearTimeout(p.recoverTimer); p.recoverTimer = 0; return; }
+      if (p.recoverTimer) return;
+      p.recoverTimer = setTimeout(() => {
+        p.recoverTimer = 0;
+        if (peers.get(id) !== p || isIceUp(pc)) return;
+        voiceDiag(`peer ${id}: rebuilding after ${pc.iceConnectionState}`);
+        closePeer(id, { silentBye: true });
+        if (myMediaOn()) peerFor(id);
+      }, p.polite ? PEER_RECOVER_MS * 2 : PEER_RECOVER_MS);
+    };
+    armRecovery();
+    pc.onicecandidate = ({ candidate }) => { if (candidate) sendSignal(id, { sid: p.sid, candidate }); };
     pc.onnegotiationneeded = async () => {
       try {
         p.makingOffer = true;
         await pc.setLocalDescription();
-        sendSignal(id, { description: pc.localDescription });
+        sendSignal(id, { sid: p.sid, description: pc.localDescription });
       } catch (err) {
         console.warn('Theatre: offer failed', err);
       } finally {
@@ -1776,7 +1812,10 @@ const Theatre = (() => {
       renderStrip();
     };
     pc.oniceconnectionstatechange = () => {
-      if (pc.iceConnectionState === 'failed') { try { pc.restartIce(); } catch { /* ignore */ } }
+      const st = pc.iceConnectionState;
+      if (st !== 'new') voiceDiag(`peer ${id}: ice ${st}`);
+      if (st === 'failed') { try { pc.restartIce(); } catch { /* ignore */ } }
+      armRecovery();
       renderStrip();
     };
     pc.onconnectionstatechange = () => {
@@ -1791,7 +1830,8 @@ const Theatre = (() => {
     const p = peers.get(id);
     if (!p) return;
     peers.delete(id);
-    if (!silentBye) sendSignal(id, { bye: true });
+    clearTimeout(p.recoverTimer);
+    if (!silentBye) sendSignal(id, { sid: p.sid, bye: true });
     try { p.pc.ontrack = null; p.pc.onicecandidate = null; p.pc.onnegotiationneeded = null; p.pc.close(); } catch { /* ignore */ }
     if (p.analyser) { try { p.analyser.source.disconnect(); } catch { /* ignore */ } }
     renderStrip();
@@ -1799,20 +1839,42 @@ const Theatre = (() => {
 
   const onSignal = async ({ from, data }) => {
     if (!room || !from || !data || from === me.id) return;
-    if (data.bye) { closePeer(from, { silentBye: true }); return; }
-    const p = peerFor(from);
-    const pc = p.pc;
+    const sid = Number(data.sid) || 0;
+    if (data.bye) {
+      if (!(sid && sid < (peers.get(from)?.remoteSid || 0))) closePeer(from, { silentBye: true });
+      return;
+    }
+    let p = peerFor(from);
+    if (sid && sid < p.remoteSid) return; // a straggler from a connection they already replaced
+    if (sid && p.remoteSid && sid > p.remoteSid) {
+      // They started over (reload, recovery) and our goodbye or theirs never landed. An
+      // old connection can't take a new one's offer, so start over here too.
+      voiceDiag(`peer ${from}: replaced by the other side`);
+      closePeer(from, { silentBye: true });
+      p = peerFor(from);
+    }
+    if (sid) p.remoteSid = sid;
+    let pc = p.pc;
     try {
       if (data.description) {
         const desc = data.description;
         const collision = desc.type === 'offer' && (p.makingOffer || pc.signalingState !== 'stable');
         p.ignoreOffer = !p.polite && collision;
         if (p.ignoreOffer) return;
+        if (collision && !pc.currentRemoteDescription) {
+          // Yielding by rollback on a never-connected link can leave Chrome's ICE dead (it
+          // answers, then gathers nothing). Nothing to lose yet, so yield with a clean one.
+          const { sid: keep, remoteSid } = p;
+          closePeer(from, { silentBye: true });
+          p = peerFor(from, keep);
+          p.remoteSid = remoteSid;
+          pc = p.pc;
+        }
         await pc.setRemoteDescription(desc);
         for (const c of p.pendingCandidates.splice(0)) { try { await pc.addIceCandidate(c); } catch { /* ignore */ } }
         if (desc.type === 'offer') {
           await pc.setLocalDescription();
-          sendSignal(from, { description: pc.localDescription });
+          sendSignal(from, { sid: p.sid, description: pc.localDescription });
         }
       } else if (data.candidate) {
         if (!pc.remoteDescription) { p.pendingCandidates.push(data.candidate); return; }
@@ -1820,20 +1882,22 @@ const Theatre = (() => {
       }
     } catch (err) {
       console.warn('Theatre: signal failed', err);
+      voiceDiag(`signal failed: ${err?.message || err}`);
     }
   };
 
-  /** Keep one connection per other connected member who is (or I am) on mic/camera. */
+  /**
+   * Keep one connection per member who is (or I am) on mic/camera. `connected` only says
+   * their event stream is up: it blips on phones while the direct audio link stays fine,
+   * so an existing connection lives until they leave the room or it fails on its own.
+   */
   const reconcilePeers = () => {
     if (!room || !me.id) return;
     const live = new Set();
     for (const m of room.members || []) {
-      if (m.id === me.id || m.connected === false) continue;
-      const theyShare = m.mic || m.cam;
-      if (myMediaOn() || theyShare || peers.has(m.id)) {
-        live.add(m.id);
-        if (!peers.has(m.id) && myMediaOn()) peerFor(m.id); // adding our tracks triggers the offer
-      }
+      if (m.id === me.id) continue;
+      if (peers.has(m.id)) { live.add(m.id); continue; }
+      if (m.connected !== false && myMediaOn()) { live.add(m.id); peerFor(m.id); } // adding our tracks triggers the offer
     }
     for (const id of [...peers.keys()]) if (!live.has(id)) closePeer(id);
     renderStrip();
@@ -1883,7 +1947,7 @@ const Theatre = (() => {
     if (myMediaOn()) rows.push({ id: me.id, local: true, stream: localStream, mic: micOn, cam: camOn, member: memberById(me.id) || { id: me.id, name: 'You', initials: 'Me', hue: 210 } });
     for (const [id, p] of peers) {
       const m = memberById(id);
-      if (!m || m.connected === false) continue;
+      if (!m) continue;
       const hasTracks = p.stream && p.stream.getTracks().some((t) => t.readyState === 'live');
       if (!(m.mic || m.cam || hasTracks)) continue;
       rows.push({ id, local: false, stream: p.stream, mic: m.mic, cam: m.cam, member: m, peer: p });
@@ -1899,6 +1963,9 @@ const Theatre = (() => {
       const video = tile.querySelector('video');
       if (video.srcObject !== r.stream && r.stream) {
         video.srcObject = r.stream;
+        const pr = video.play?.(); if (pr && pr.catch) pr.catch(() => {});
+      } else if (video.paused && r.stream) {
+        // Moving a tile between lobby and player pauses it — and remote audio plays through it.
         const pr = video.play?.(); if (pr && pr.catch) pr.catch(() => {});
       }
       const videoLive = Boolean(r.stream && r.stream.getVideoTracks().some((t) => t.readyState === 'live' && !t.muted)) && (r.local ? camOn : r.cam !== false);
@@ -2076,6 +2143,13 @@ const Theatre = (() => {
   window.addEventListener('hashchange', () => {
     const code = (String(location.hash || '').match(/^#theatre=([A-Za-z0-9]{6})$/i) || [])[1];
     if (code && !active()) openEntry({ code: code.toUpperCase() });
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible' || !room) return;
+    renderStrip();
+    // iOS can hand back a mic that stays silent after a call or a trip to another app.
+    const t = localStream?.getAudioTracks()[0];
+    if (micOn && t && t.muted) setMic(false, { silent: true }).then(() => setMic(true, { silent: true }));
   });
   window.addEventListener('pagehide', () => {
     for (const id of [...peers.keys()]) { try { navigator.sendBeacon?.(`/api/theatre/${room?.code}/signal`, new Blob([JSON.stringify({ to: id, data: { bye: true } })], { type: 'application/json' })); } catch { /* ignore */ } }

@@ -9,16 +9,24 @@
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f5f5f7" id="theme-color-meta">
   <title>Cinewave</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 108 108'><defs><radialGradient id='g' cx='0.5' cy='0.42' r='0.65'><stop offset='0' stop-color='%2326163f'/><stop offset='1' stop-color='%230d0718'/></radialGradient><linearGradient id='w' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='%23ffc27a'/><stop offset='1' stop-color='%23ff7aa8'/></linearGradient></defs><rect width='108' height='108' rx='26' fill='url(%23g)'/><circle cx='54' cy='54' r='34' fill='none' stroke='url(%23w)' stroke-width='3.5' opacity='0.3'/><path d='M71.5 40.5 A23 23 0 1 0 71.5 67.5' fill='none' stroke='url(%23w)' stroke-width='9' stroke-linecap='round'/><circle cx='54' cy='54' r='6' fill='%23fff6ea'/></svg>">
+  <link rel="icon" href="/icon.svg?v=3" type="image/svg+xml">
+  <link rel="icon" href="/favicon.ico?v=3" sizes="48x48">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=3">
+  <meta name="apple-mobile-web-app-title" content="Cinewave">
+  <link rel="manifest" href="/manifest.webmanifest?v=3">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/style.css?v=pipe3">
+  <link rel="stylesheet" href="/style.css?v=nl4">
   <script>
     // Crash-loop guard. When iOS kills a Safari tab for memory it reloads the page with
     // no pagehide, so an unfinished boot record from under a minute ago means the last
-    // load crashed. Report it (data/client-diag.log on the server) and, from the second
-    // crash on, run this tab in lite mode: no animations, no blur, no auto-rotating hero.
+    // load crashed. Report it (data/client-diag.log on the server) and run in lite mode:
+    // no animations, no blur, no auto-rotating hero. Elsewhere that starts at the second
+    // crash. On iOS it starts at the first and is remembered for a week across tabs: Safari
+    // stops reloading after its second crash ("A problem repeatedly occurred") and a tab
+    // opened to try again starts with empty sessionStorage, so a second-crash rule never
+    // got to act there. Open /?lite=0 to go back to the full page.
     (function () {
       var KEY = 'cinewave-boot';
       var now = Date.now();
@@ -26,7 +34,16 @@
       try { prev = JSON.parse(sessionStorage.getItem(KEY) || 'null'); } catch (e) { /* storage blocked */ }
       var crashed = !!(prev && !prev.clean && now - prev.t < 60000);
       var crashes = crashed ? (prev.crashes || 0) + 1 : 0;
-      var lite = crashes >= 2 || !!(prev && prev.lite && now - prev.t < 600000);
+      var LITE_KEY = 'cinewave-lite-until';
+      var ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
+      var liteUntil = 0;
+      var full = /[?&]lite=0/.test(location.search);
+      try {
+        if (full) localStorage.removeItem(LITE_KEY);
+        liteUntil = Number(localStorage.getItem(LITE_KEY)) || 0;
+        if (ios && crashed) localStorage.setItem(LITE_KEY, String(liteUntil = now + 7 * 86400000));
+      } catch (e) { /* storage blocked */ }
+      var lite = !full && (crashes >= (ios ? 1 : 2) || liteUntil > now || !!(prev && prev.lite && now - prev.t < 600000));
       if (lite) document.documentElement.classList.add('lite');
       var rec = { t: now, clean: false, crashes: crashes, lite: lite };
       var save = function () { try { sessionStorage.setItem(KEY, JSON.stringify(rec)); } catch (e) { /* ignore */ } };
@@ -152,9 +169,9 @@
           <span class="icon-action-label">Request</span>
           <span class="attn-count" id="request-attn" hidden aria-hidden="true"></span>
         </button>
-        <button type="button" id="open-upload" class="primary topbar-upload">
+        <button type="button" id="open-downloads" class="primary topbar-upload" title="Add a film or series to Cinewave from Telegram" hidden>
           <svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M10 3.25a.75.75 0 0 1 .75.75v5.25H16a.75.75 0 0 1 0 1.5h-5.25V16a.75.75 0 0 1-1.5 0v-5.25H4a.75.75 0 0 1 0-1.5h5.25V4a.75.75 0 0 1 .75-.75Z"/></svg>
-          <span class="topbar-upload-label">Upload</span>
+          <span class="topbar-upload-label">Add to Cinewave</span>
         </button>
         <div class="app-menu-wrap">
           <button type="button" id="app-menu-btn" class="account-btn" aria-haspopup="menu" aria-expanded="false" aria-label="Account and settings" title="Account and settings">
@@ -179,9 +196,14 @@
             </button>
 
 
-            <button type="button" id="insights-btn" class="app-menu-item" role="menuitem" title="Who's online and what they watch">
+            <button type="button" id="insights-btn" class="app-menu-item" role="menuitem" title="Who's online and what they watch" hidden>
               <svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M10 2.5a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15ZM4 10a6 6 0 1 1 12 0 6 6 0 0 1-12 0Zm6-3.25a.875.875 0 1 1 0 1.75.875.875 0 0 1 0-1.75ZM9.25 9.5a.75.75 0 0 1 1.5 0v4a.75.75 0 0 1-1.5 0v-4Z"/></svg>
               <span>Activity</span>
+            </button>
+
+            <button type="button" id="manage-btn" class="app-menu-item" role="menuitem" title="Find and delete movies and series" hidden>
+              <svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M8.5 2.75A1.75 1.75 0 0 0 6.75 4.5v.25H4a.75.75 0 0 0 0 1.5h.3l.73 9.48A2 2 0 0 0 7.02 17.5h5.96a2 2 0 0 0 1.99-1.77l.73-9.48h.3a.75.75 0 0 0 0-1.5h-2.75V4.5a1.75 1.75 0 0 0-1.75-1.75h-3Zm3.25 2v-.25a.25.25 0 0 0-.25-.25h-3a.25.25 0 0 0-.25.25v.25h3.5ZM5.8 6.25h8.4l-.72 9.37a.5.5 0 0 1-.5.38H7.02a.5.5 0 0 1-.5-.38L5.8 6.25Zm2.45 2a.75.75 0 0 1 .75.75v4.5a.75.75 0 0 1-1.5 0V9a.75.75 0 0 1 .75-.75Zm3.5 0a.75.75 0 0 1 .75.75v4.5a.75.75 0 0 1-1.5 0V9a.75.75 0 0 1 .75-.75Z"/></svg>
+              <span>Manage library</span>
             </button>
 
             <button type="button" id="device-downloads-btn" class="app-menu-item" role="menuitem" hidden title="Movies saved on this device">
@@ -189,11 +211,21 @@
               <span>Downloads</span>
             </button>
 
+            <button type="button" id="open-upload" class="app-menu-item" role="menuitem" title="Upload photos, videos and files">
+              <svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M10 2.75a.75.75 0 0 1 .53.22l4 4a.75.75 0 0 1-1.06 1.06l-2.72-2.72v7.69a.75.75 0 0 1-1.5 0V5.31L6.53 8.03a.75.75 0 0 1-1.06-1.06l4-4A.75.75 0 0 1 10 2.75ZM3.5 13.25a.75.75 0 0 1 .75.75v1.25c0 .14.11.25.25.25h11a.25.25 0 0 0 .25-.25V14a.75.75 0 0 1 1.5 0v1.25A1.75 1.75 0 0 1 15.5 17h-11a1.75 1.75 0 0 1-1.75-1.75V14a.75.75 0 0 1 .75-.75Z"/></svg>
+              <span>Upload</span>
+            </button>
+
             <button type="button" id="apps-btn" class="app-menu-item" role="menuitem" title="Cinewave for Android phones and Android TV">
               <svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M6.75 2A1.75 1.75 0 0 0 5 3.75v12.5c0 .97.78 1.75 1.75 1.75h6.5A1.75 1.75 0 0 0 15 16.25V3.75A1.75 1.75 0 0 0 13.25 2h-6.5Zm-.25 1.75a.25.25 0 0 1 .25-.25h6.5a.25.25 0 0 1 .25.25v12.5a.25.25 0 0 1-.25.25h-6.5a.25.25 0 0 1-.25-.25V3.75ZM8.75 14a.75.75 0 0 0 0 1.5h2.5a.75.75 0 0 0 0-1.5h-2.5Z"/></svg>
               <span>Get the apps</span>
               <span class="app-menu-new" id="apps-new-dot" hidden>New</span>
             </button>
+
+            <a href="/explore" id="explore-btn" class="app-menu-item" role="menuitem" title="Browse and watch titles from the internet" style="text-decoration:none;box-sizing:border-box">
+              <svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M10 2.5a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15ZM4 10a6 6 0 1 1 12 0 6 6 0 0 1-12 0Zm8.9-3.6a.75.75 0 0 1 .7.7l-.9 3.9a.75.75 0 0 1-.56.56l-3.9.9a.75.75 0 0 1-.9-.9l.9-3.9a.75.75 0 0 1 .56-.56l3.9-.9a.75.75 0 0 1 .2 0Zm-3.3 2.2-.5 2.3 2.3-.5.5-2.3-2.3.5Z"/></svg>
+              <span>Explore internet</span>
+            </a>
 
             <div class="app-menu-sep" role="separator"></div>
 
@@ -226,12 +258,12 @@
       </div>
     </div>
     <nav class="primary-nav" id="primary-nav" aria-label="Browse" hidden>
-      <button type="button" class="primary-nav-link" data-tab="home">Home</button>
-      <button type="button" class="primary-nav-link" data-tab="series">Series</button>
-      <button type="button" class="primary-nav-link" data-tab="movies">Movies</button>
-      <button type="button" class="primary-nav-link" data-tab="new">New &amp; Popular</button>
-      <button type="button" class="primary-nav-link" data-tab="mylist">My List</button>
-      <button type="button" class="primary-nav-link" data-tab="languages">Browse by Languages</button>
+      <button type="button" class="primary-nav-link" data-tab="home"><svg class="nav-ic" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>Home</button>
+      <button type="button" class="primary-nav-link" data-tab="series"><svg class="nav-ic" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="m8 2 4 4 4-4"/></svg>Series</button>
+      <button type="button" class="primary-nav-link" data-tab="movies"><svg class="nav-ic" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/></svg>Movies</button>
+      <button type="button" class="primary-nav-link" data-tab="mylist"><svg class="nav-ic" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 20s-7-4.5-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.5-7 10-7 10z"/></svg>My List</button>
+      <button type="button" class="primary-nav-link" data-tab="languages"><svg class="nav-ic" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.5 3.5 5.5 3.5 9s-1 6.5-3.5 9c-2.5-2.5-3.5-5.5-3.5-9S9.5 5.5 12 3z"/></svg><span class="nav-long">Browse by </span>Languages</button>
+      <button type="button" class="primary-nav-link primary-nav-manage" id="manage-nav" hidden><svg class="nav-ic" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg>Manage</button>
     </nav>
   </header>
 
@@ -260,13 +292,21 @@
       <div id="gallery" class="gallery" role="list"></div>
     </section>
   </main>
+  <nav class="tabbar" id="tabbar" aria-label="Sections" hidden>
+    <button type="button" class="tabbar-btn" data-tabbar="home"><svg class="tabbar-ic" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg><span>Home</span></button>
+    <button type="button" class="tabbar-btn" data-tabbar="search"><svg class="tabbar-ic" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span>Search</span></button>
+    <button type="button" class="tabbar-btn" data-tabbar="mylist"><svg class="tabbar-ic" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 20s-7-4.5-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.5-7 10-7 10z"/></svg><span>My List</span></button>
+    <button type="button" class="tabbar-btn" data-tabbar="theatre"><svg class="tabbar-ic" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6 6 0 0 1 3.5 6"/></svg><span>Theatre</span></button>
+    <button type="button" class="tabbar-btn" data-tabbar="languages"><svg class="tabbar-ic" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.5 3.5 5.5 3.5 9s-1 6.5-3.5 9c-2.5-2.5-3.5-5.5-3.5-9S9.5 5.5 12 3z"/></svg><span>Browse</span></button>
+  </nav>
+
 
   <dialog id="settings-sheet" class="sheet settings-sheet" aria-labelledby="settings-sheet-title">
     <div class="sheet-inner settings-sheet-inner">
       <header class="sheet-header">
         <div>
           <h2 id="settings-sheet-title" tabindex="-1">Settings</h2>
-          <p class="sheet-sub">People, requests, downloads and library setup.</p>
+          <p class="sheet-sub">People, requests, adding films and library setup.</p>
         </div>
         <button type="button" class="icon-btn" id="close-settings" aria-label="Close">
           <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M5.28 4.22a.75.75 0 0 0-1.06 1.06L8.94 10l-4.72 4.72a.75.75 0 1 0 1.06 1.06L10 11.06l4.72 4.72a.75.75 0 1 0 1.06-1.06L11.06 10l4.72-4.72a.75.75 0 0 0-1.06-1.06L10 8.94 5.28 4.22Z"/></svg>
@@ -322,6 +362,23 @@
               </div>
             </div>
             <output id="access-status" class="access-status" aria-live="polite"></output>
+          </details>
+
+<details class="folder-details" id="activity-panel" hidden>
+            <summary class="folder-summary">
+              <span>Activity</span>
+              <small>A live dashboard of who is watching what</small>
+            </summary>
+            <form id="activity-settings-form" class="notify-form">
+              <label class="settings-toggle">
+                <span class="settings-toggle-copy">
+                  <strong>Activity dashboard</strong>
+                  <small>Adds Activity to the account menu for admins: now playing, devices, bandwidth, watch history and stats. Guests never see it.</small>
+                </span>
+                <input type="checkbox" id="activity-enabled" class="settings-switch">
+              </label>
+              <output id="activity-settings-status" aria-live="polite"></output>
+            </form>
           </details>
 
 <details class="folder-details" id="requests-panel" hidden>
@@ -537,15 +594,29 @@
 
 <details class="folder-details telegram-details" id="downloads-panel" hidden>
             <summary class="folder-summary">
-              <span>Download queue</span>
+              <span>Add to Cinewave</span>
               <small>Films and series being fetched from Telegram</small>
             </summary>
             <div class="telegram-jobs">
+              <div class="add-mode" role="tablist" aria-label="How to add">
+                <button type="button" role="tab" data-mode="search" aria-selected="true">Search</button>
+                <button type="button" role="tab" data-mode="ott" aria-selected="false">OTT releases</button>
+              </div>
+              <div id="ott-view" class="ott-view" hidden>
+                <div class="ott-head">
+                  <button type="button" class="ott-nav" id="ott-prev" aria-label="Previous week">‹</button>
+                  <button type="button" class="ott-nav" id="ott-next" aria-label="Next week">›</button>
+                  <strong id="ott-week">This week</strong>
+                  <small id="ott-range"></small>
+                </div>
+                <div class="ott-langs" id="ott-langs" role="group" aria-label="Languages"></div>
+                <div id="ott-list" class="ott-list"></div>
+              </div>
               <form id="telegram-movie-form" class="telegram-movie-form">
                 <div class="telegram-add-bar">
                   <label class="field telegram-title-field">
                     <span class="sr-only">Title</span>
-                    <input id="telegram-movie-name" class="telegram-title-input" placeholder="e.g. Inception (2010) or Family Man" autocomplete="off">
+                    <input id="telegram-movie-name" class="telegram-title-input" placeholder="Search a movie or series…" autocomplete="off" enterkeyhint="done">
                   </label>
                   <div class="telegram-segment" role="group" aria-label="Media type">
                     <label class="telegram-segment-option">
@@ -559,18 +630,9 @@
                   </div>
                   <button type="submit" class="primary" id="telegram-add-btn">Add movie</button>
                 </div>
+                <div id="telegram-title-results" class="telegram-title-results" role="listbox" aria-label="Matching titles" hidden></div>
+                <div id="telegram-title-picked" class="telegram-title-picked" hidden></div>
 
-                <div id="telegram-movie-options" class="telegram-type-options telegram-options-row">
-                  <label class="field telegram-inline-field">
-                    <span class="settings-row-title">Quality</span>
-                    <select id="telegram-movie-quality">
-                      <option value="Best" selected>Best available</option>
-                      <option value="720p">720p</option>
-                      <option value="1080p">1080p</option>
-                      <option value="4K">4K</option>
-                    </select>
-                  </label>
-                </div>
 
                 <div id="telegram-webseries-options" class="telegram-type-options telegram-options-row" hidden>
                   <label class="field telegram-inline-field">
@@ -659,53 +721,143 @@
     </div>
   </dialog>
 
-  <dialog id="insights-sheet" class="sheet insights-sheet" aria-labelledby="insights-sheet-title">
-    <div class="sheet-inner insights-sheet-inner">
-      <header class="sheet-header">
+  <dialog id="manage-sheet" class="sheet manage-sheet" aria-labelledby="manage-title">
+    <div class="sheet-inner manage-inner">
+      <header class="sheet-header manage-header">
         <div>
-          <h2 id="insights-sheet-title">More info</h2>
-          <p class="sheet-sub" id="insights-sheet-sub">Who is using Cinewave, and for how long.</p>
+          <h2 id="manage-title">Manage library</h2>
+          <p class="sheet-sub" id="manage-sub" aria-live="polite">Loading…</p>
         </div>
-        <button type="button" class="icon-btn" id="close-insights" aria-label="Close">
-          <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M5.28 4.22a.75.75 0 0 0-1.06 1.06L8.94 10l-4.72 4.72a.75.75 0 1 0 1.06 1.06L10 11.06l4.72 4.72a.75.75 0 1 0 1.06-1.06L11.06 10l4.72-4.72a.75.75 0 0 0-1.06-1.06L10 8.94 5.28 4.22Z"/></svg>
-        </button>
+        <div class="insights-header-actions">
+          <button type="button" class="icon-btn" id="manage-refresh" aria-label="Refresh" title="Refresh">
+            <svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M10 3.5a6.5 6.5 0 0 0-5.9 3.78.75.75 0 1 1-1.36-.63A8 8 0 0 1 16.5 5.1V3.75a.75.75 0 0 1 1.5 0v3.5a.75.75 0 0 1-.75.75h-3.5a.75.75 0 0 1 0-1.5h1.67A6.48 6.48 0 0 0 10 3.5Zm-7.25 8.5h3.5a.75.75 0 0 1 0 1.5H4.58A6.5 6.5 0 0 0 15.9 12.72a.75.75 0 1 1 1.36.63A8 8 0 0 1 3.5 14.9v1.35a.75.75 0 0 1-1.5 0v-3.5a.75.75 0 0 1 .75-.75Z"/></svg>
+          </button>
+          <button type="button" class="icon-btn" id="manage-close" aria-label="Close">
+            <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M5.28 4.22a.75.75 0 0 0-1.06 1.06L8.94 10l-4.72 4.72a.75.75 0 1 0 1.06 1.06L10 11.06l4.72 4.72a.75.75 0 1 0 1.06-1.06L11.06 10l4.72-4.72a.75.75 0 0 0-1.06-1.06L10 8.94 5.28 4.22Z"/></svg>
+          </button>
+        </div>
+        <div class="manage-toolbar">
+          <input type="search" id="manage-search" class="manage-search" placeholder="Search title, file name or S01E02" autocomplete="off" aria-label="Search the library">
+          <div class="manage-filters" role="group" aria-label="Show">
+            <button type="button" class="manage-chip is-active" data-filter="all" aria-pressed="true">All</button>
+            <button type="button" class="manage-chip" data-filter="series" aria-pressed="false">Series</button>
+            <button type="button" class="manage-chip" data-filter="movies" aria-pressed="false">Movies</button>
+            <button type="button" class="manage-chip" data-filter="dupes" aria-pressed="false">Duplicates</button>
+          </div>
+          <label class="manage-sort">
+            <span>Sort</span>
+            <select id="manage-sort">
+              <option value="newest">Newest added</option>
+              <option value="largest">Largest</option>
+              <option value="least">Least watched</option>
+              <option value="name">Name A–Z</option>
+            </select>
+          </label>
+        </div>
       </header>
 
-      <form id="insights-lock" class="insights-lock" autocomplete="off" novalidate>
-        <div class="insights-lock-glyph" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="26" height="26"><path fill="currentColor" d="M12 2a5 5 0 0 0-5 5v3H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2h-1V7a5 5 0 0 0-5-5Zm3 8H9V7a3 3 0 1 1 6 0v3Zm-3 4a1.5 1.5 0 0 1 .75 2.8V18a.75.75 0 0 1-1.5 0v-1.2A1.5 1.5 0 0 1 12 14Z"/></svg>
-        </div>
-        <h3 class="insights-lock-title">Enter passkey</h3>
-        <p class="insights-lock-copy">Four digits. Ask whoever runs Cinewave if you do not have it.</p>
-        <label class="insights-code" id="insights-code" for="insights-passkey">
-          <span class="sr-only">Passkey, four digits</span>
-          <span class="insights-code-cell" aria-hidden="true"></span>
-          <span class="insights-code-cell" aria-hidden="true"></span>
-          <span class="insights-code-cell" aria-hidden="true"></span>
-          <span class="insights-code-cell" aria-hidden="true"></span>
-          <input id="insights-passkey" class="insights-code-input" type="text" autofocus inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="one-time-code" spellcheck="false" aria-describedby="insights-lock-status">
-        </label>
-        <output id="insights-lock-status" class="insights-lock-status" aria-live="polite"></output>
-        <button type="submit" class="primary insights-lock-submit" id="insights-unlock" disabled>Unlock</button>
-      </form>
+      <div class="manage-body">
+        <div id="manage-list" class="manage-list" role="tree" aria-label="Library titles"></div>
+        <p class="manage-empty" id="manage-empty" hidden>Nothing matches.</p>
+        <details class="manage-history" id="manage-history">
+          <summary>Recent deletions</summary>
+          <ul id="manage-history-list" class="manage-history-list" role="list"></ul>
+        </details>
+      </div>
 
-      <section id="insights-panel" class="insights-panel" hidden aria-label="Active users">
-        <div class="insights-summary" role="group" aria-label="Summary">
-          <div class="insights-stat is-active"><strong id="insights-active-count">0</strong><span>Using now</span></div>
-          <div class="insights-stat"><strong id="insights-online-count">0</strong><span>Online</span></div>
-          <div class="insights-stat"><strong id="insights-total-count">0</strong><span>People seen</span></div>
+      <div class="manage-bar" id="manage-bar" hidden>
+        <span id="manage-bar-text" aria-live="polite"></span>
+        <div class="manage-bar-actions">
+          <button type="button" class="manage-btn-ghost" id="manage-clear">Clear</button>
+          <button type="button" class="manage-btn-danger" id="manage-delete-selected"><svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M8.5 2.75A1.75 1.75 0 0 0 6.75 4.5v.25H4a.75.75 0 0 0 0 1.5h.3l.73 9.48A2 2 0 0 0 7.02 17.5h5.96a2 2 0 0 0 1.99-1.77l.73-9.48h.3a.75.75 0 0 0 0-1.5h-2.75V4.5a1.75 1.75 0 0 0-1.75-1.75h-3Zm3.25 2v-.25a.25.25 0 0 0-.25-.25h-3a.25.25 0 0 0-.25.25v.25h3.5ZM5.8 6.25h8.4l-.72 9.37a.5.5 0 0 1-.5.38H7.02a.5.5 0 0 1-.5-.38L5.8 6.25Zm2.45 2a.75.75 0 0 1 .75.75v4.5a.75.75 0 0 1-1.5 0V9a.75.75 0 0 1 .75-.75Zm3.5 0a.75.75 0 0 1 .75.75v4.5a.75.75 0 0 1-1.5 0V9a.75.75 0 0 1 .75-.75Z"/></svg><span>Delete…</span></button>
         </div>
-        <div class="insights-toolbar">
-          <span class="insights-updated" id="insights-updated" aria-live="polite"></span>
-          <div class="insights-toolbar-actions">
-            <button type="button" class="ghost" id="insights-refresh">Refresh</button>
-            <button type="button" class="ghost" id="insights-relock" title="Ask for the passkey again next time">Lock</button>
-          </div>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="delete-confirm" class="sheet delete-confirm" aria-labelledby="delete-confirm-title">
+    <form method="dialog" class="delete-confirm-inner">
+      <div class="delete-confirm-head">
+        <span class="delete-confirm-icon" aria-hidden="true">
+          <svg viewBox="0 0 20 20" width="20" height="20"><path fill="currentColor" d="M8.5 2.75A1.75 1.75 0 0 0 6.75 4.5v.25H3.5a.75.75 0 0 0 0 1.5h.3l.73 9.43A2 2 0 0 0 6.53 17.5h6.94a2 2 0 0 0 2-1.82l.73-9.43h.3a.75.75 0 0 0 0-1.5h-3.25V4.5a1.75 1.75 0 0 0-1.75-1.75h-3Zm3.25 2v-.25a.25.25 0 0 0-.25-.25h-3a.25.25 0 0 0-.25.25v.25h3.5ZM8.25 8.5a.75.75 0 0 1 .75.75v4.5a.75.75 0 0 1-1.5 0v-4.5a.75.75 0 0 1 .75-.75Zm4.25.75a.75.75 0 0 0-1.5 0v4.5a.75.75 0 0 0 1.5 0v-4.5Z"/></svg>
+        </span>
+        <div class="delete-confirm-text">
+          <h2 id="delete-confirm-title">Delete?</h2>
+          <p class="delete-confirm-body"></p>
         </div>
-        <ul id="insights-list" class="insights-list" role="list"></ul>
-        <p class="insights-empty" id="insights-empty" hidden>Nobody has used Cinewave since tracking began.</p>
+      </div>
+      <div class="delete-confirm-viewers" aria-live="polite"></div>
+      <div class="delete-confirm-actions">
+        <button type="submit" value="cancel" class="manage-btn-ghost delete-confirm-cancel">Cancel</button>
+        <button type="submit" value="delete" class="manage-btn-danger delete-confirm-go">Delete</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="manage-confirm" class="sheet manage-confirm" aria-labelledby="manage-confirm-title">
+    <form method="dialog" class="manage-confirm-inner" id="manage-confirm-form">
+      <h2 id="manage-confirm-title">Delete?</h2>
+      <p class="manage-warn">The files are removed from the PC permanently. This cannot be undone.</p>
+      <ul class="manage-confirm-list" id="manage-confirm-list" role="list"></ul>
+      <p class="manage-confirm-total" id="manage-confirm-total"></p>
+      <div class="manage-viewers" id="manage-confirm-viewers" aria-live="polite" hidden></div>
+      <output id="manage-confirm-status" class="manage-confirm-status" aria-live="polite"></output>
+      <div class="manage-confirm-actions">
+        <button type="button" class="manage-btn-ghost" id="manage-confirm-cancel">Cancel</button>
+        <button type="submit" class="manage-btn-danger" id="manage-confirm-go" disabled>Delete</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="insights-sheet" class="sheet insights-sheet" aria-labelledby="insights-sheet-title">
+    <div class="sheet-inner insights-sheet-inner">
+      <header class="sheet-header insights-header">
+        <div>
+          <h2 id="insights-sheet-title">Activity</h2>
+          <p class="sheet-sub" id="insights-updated" aria-live="polite">Who is watching, what, and on which device.</p>
+        </div>
+        <div class="insights-header-actions">
+          <button type="button" class="icon-btn" id="insights-refresh" aria-label="Refresh" title="Refresh">
+            <svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M10 3.5a6.5 6.5 0 0 0-5.9 3.78.75.75 0 1 1-1.36-.63A8 8 0 0 1 16.5 5.1V3.75a.75.75 0 0 1 1.5 0v3.5a.75.75 0 0 1-.75.75h-3.5a.75.75 0 0 1 0-1.5h1.67A6.48 6.48 0 0 0 10 3.5Zm-7.25 8.5h3.5a.75.75 0 0 1 0 1.5H4.58A6.5 6.5 0 0 0 15.9 12.72a.75.75 0 1 1 1.36.63A8 8 0 0 1 3.5 14.9v1.35a.75.75 0 0 1-1.5 0v-3.5a.75.75 0 0 1 .75-.75Z"/></svg>
+          </button>
+          <button type="button" class="icon-btn" id="close-insights" aria-label="Close">
+            <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M5.28 4.22a.75.75 0 0 0-1.06 1.06L8.94 10l-4.72 4.72a.75.75 0 1 0 1.06 1.06L10 11.06l4.72 4.72a.75.75 0 1 0 1.06-1.06L11.06 10l4.72-4.72a.75.75 0 0 0-1.06-1.06L10 8.94 5.28 4.22Z"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="insights-tabs" role="tablist" aria-label="Activity views">
+        <button type="button" role="tab" class="insights-tab is-active" data-view="now" aria-selected="true">Now</button>
+        <button type="button" role="tab" class="insights-tab" data-view="people" aria-selected="false">People</button>
+        <button type="button" role="tab" class="insights-tab" data-view="audience" aria-selected="false">Audience</button>
+        <button type="button" role="tab" class="insights-tab" data-view="stats" aria-selected="false">Stats</button>
+      </div>
+
+      <section id="insights-panel" class="insights-panel" aria-label="Activity">
+        <div class="insights-summary" id="insights-summary" role="group" aria-label="Summary"></div>
+
+        <div class="insights-view" data-view="now">
+          <div class="insights-section-head"><h3>Now playing</h3><span id="insights-stream-note"></span></div>
+          <div id="insights-streams" class="insights-streams"></div>
+          <div class="insights-section-head"><h3>Server</h3></div>
+          <div id="insights-server" class="insights-server"></div>
+        </div>
+
+        <div class="insights-view" data-view="people" hidden>
+          <ul id="insights-list" class="insights-list" role="list"></ul>
+          <p class="insights-empty" id="insights-empty" hidden>Nobody has used Cinewave since tracking began.</p>
+          <p class="insights-foot">Time counts only while someone is browsing or watching. A tab left open on its own does not count.</p>
+        </div>
+
+        <div class="insights-view" data-view="audience" hidden>
+          <div id="insights-audience" class="insights-stats"></div>
+        </div>
+
+        <div class="insights-view" data-view="stats" hidden>
+          <div id="insights-stats" class="insights-stats"></div>
+        </div>
+
         <output id="insights-status" class="insights-status" aria-live="polite"></output>
-        <p class="insights-foot">Time counts only while someone is browsing or watching. A tab left open on its own does not count.</p>
       </section>
     </div>
   </dialog>
@@ -983,16 +1135,19 @@
         ? [
           'https://cdn.jsdelivr.net/npm/hls.js@1.5.13/dist/hls.min.js',
           'https://cdn.jsdelivr.net/npm/shaka-player@4.14.9/dist/shaka-player.compiled.min.js',
-          '/app.js?v=pipe3',
-          '/theatre.js?v=pipe3',
+          '/home-logic.js?v=2',
+          '/app.js?v=nl1',
+          '/theatre.js?v=nav1',
           '/tv.js?v=1',
+          '/manage.js?v=deljob1',
         ]
         : [
           '/legacy-polyfills.js?v=1',
           // Last ES5 build of hls.js — same core API the app already uses.
           'https://cdn.jsdelivr.net/npm/hls.js@0.14.17/dist/hls.min.js',
-          '/app.legacy.js?v=pipe3',
-          '/theatre.legacy.js?v=pipe3',
+          '/home-logic.js?v=2',
+          '/app.legacy.js?v=nl1',
+          '/theatre.legacy.js?v=nav1',
           '/tv.legacy.js?v=1',
         ];
       function loadNext(i) {

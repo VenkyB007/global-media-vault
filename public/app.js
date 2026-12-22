@@ -9,6 +9,7 @@ const albumPicker = document.querySelector('#album-picker');
 const albumRail = document.querySelector('#album-rail');
 const langRail = document.querySelector('#lang-rail');
 const primaryNav = document.querySelector('#primary-nav');
+const tabbar = document.querySelector('#tabbar');
 const newAlbumName = document.querySelector('#new-album-name');
 const createAlbumBtn = document.querySelector('#create-album');
 const fileList = document.querySelector('#file-list');
@@ -82,6 +83,12 @@ const folderPanel = document.querySelector('#folder-panel');
 const emailPanel = document.querySelector('#email-panel');
 const telegramPanel = document.querySelector('#telegram-panel');
 const downloadsPanel = document.querySelector('#downloads-panel');
+// Topbar shortcut straight to the download queue (Settings → Add to Cinewave).
+const openDownloads = document.querySelector('#open-downloads');
+openDownloads?.addEventListener('click', () => {
+  document.dispatchEvent(new CustomEvent('cinewave:open-settings', { detail: { panel: 'downloads-panel' } }));
+  setTimeout(() => document.querySelector('#telegram-movie-name')?.focus(), 50);
+});
 const packagingPanel = document.querySelector('#packaging-panel');
 const packagingList = document.querySelector('#packaging-list');
 const packagingSummary = document.querySelector('#packaging-summary');
@@ -113,9 +120,7 @@ const telegramDialogs = document.querySelector('#telegram-dialogs');
 const telegramMovieForm = document.querySelector('#telegram-movie-form');
 const telegramMovieName = document.querySelector('#telegram-movie-name');
 const telegramMovieStatus = document.querySelector('#telegram-movie-status');
-const telegramMovieOptions = document.querySelector('#telegram-movie-options');
 const telegramWebseriesOptions = document.querySelector('#telegram-webseries-options');
-const telegramMovieQuality = document.querySelector('#telegram-movie-quality');
 const telegramSeason = document.querySelector('#telegram-season');
 const telegramEpisode = document.querySelector('#telegram-episode');
 const telegramEpisodeField = document.querySelector('#telegram-episode-field');
@@ -225,7 +230,7 @@ const LANG_KEY = 'cinewave-language';
 let activeLanguage = storageGet(LANG_KEY) || 'all';
 // Netflix-style top navigation: Home keeps the folder/language views, the rest are browse pages.
 const TAB_KEY = 'cinewave-tab';
-const BROWSE_TABS = ['home', 'series', 'movies', 'new', 'mylist', 'languages'];
+const BROWSE_TABS = ['home', 'series', 'movies', 'mylist', 'languages'];
 let activeTab = BROWSE_TABS.includes(storageGet(TAB_KEY)) ? storageGet(TAB_KEY) : 'home';
 let pendingFiles = [];
 let playerToastTimer = 0;
@@ -878,6 +883,17 @@ function playBadge() {
   return badge;
 }
 
+/**
+ * Age rating as viewers read it. TMDB's non-US ratings carry a country tag ("15 (GB)"
+ * looked like a file size); bare UK numbers become ages, and "not rated" says nothing.
+ */
+function certLabel(raw) {
+  let c = String(raw || '').replace(/\s*\([A-Z]{2}\)$/, '').trim();
+  if (!c || /^(NR|N\/A|Not Rated|Unrated)$/i.test(c)) return '';
+  if (/^\d+A?$/.test(c)) c = `${parseInt(c, 10)}+`;
+  return c;
+}
+
 function formatPlayerTime(sec) {
   if (!Number.isFinite(sec) || sec < 0) return '0:00';
   const total = Math.floor(sec);
@@ -1316,7 +1332,7 @@ function openPipelineDialog(ref) {
       const { dl } = m;
       if (dl.state === 'downloading' && !samples.dl) samples.dl = { t: Date.now(), p: dl.progress };
       let note = 'Finding the best copy…';
-      if (dl.state === 'queued') note = dl.queuePosition > 1 ? `Waiting — #${dl.queuePosition} in the download queue` : 'Starting soon';
+      if (dl.state === 'queued') note = dl.queuePosition > 1 ? `Waiting — #${dl.queuePosition} in the Add to Cinewave queue` : 'Starting soon';
       else if (dl.state === 'downloading') note = [`${dl.progress}%`, pipeEta(samples.dl, dl.progress)].filter(Boolean).join(' · ');
       setStep('download', 'active', note, dl.state === 'downloading' ? dl.progress : null);
       setStep('encode', 'todo');
@@ -1623,7 +1639,6 @@ function inlinePlayer(item, onClose, opts = {}) {
   seekPreview.hidden = true;
   const seekThumb = document.createElement('div');
   seekThumb.className = 'nf-seek-thumb';
-  seekThumb.style.backgroundImage = `url("/thumb/${item.id}")`;
   const seekTimeEl = document.createElement('div');
   seekTimeEl.className = 'nf-seek-time';
   seekTimeEl.textContent = '0:00';
@@ -1890,7 +1905,14 @@ function inlinePlayer(item, onClose, opts = {}) {
   volHud.setAttribute('aria-hidden', 'true');
   volHud.innerHTML = '<span class="nf-vol-hud-icon"></span><span class="nf-vol-hud-track"><i class="nf-vol-hud-fill"></i><span class="nf-vol-hud-knob"><i></i></span></span>';
 
-  shell.append(v, tapLayer, subLayer, overlay, centerFlash, skipInd, volHud, panel);
+  // Hold-to-speed-up badge (YouTube-style): shown while a finger or mouse button is held
+  // on the picture and the film runs at 2×.
+  const holdBadge = document.createElement('div');
+  holdBadge.className = 'nf-hold-badge';
+  holdBadge.setAttribute('aria-hidden', 'true');
+  holdBadge.innerHTML = '<span>2×</span><span class="nf-skip-chevrons"><i></i><i></i></span>';
+
+  shell.append(v, tapLayer, subLayer, overlay, centerFlash, skipInd, holdBadge, volHud, panel);
   playerFsHost().append(shell);
   // The previous episode left the screen fullscreen for us (see destroy).
   if (playerHandoverCssFs) { playerHandoverCssFs = false; enterCssFullscreen(shell); }
@@ -1959,7 +1981,7 @@ function inlinePlayer(item, onClose, opts = {}) {
   let progressTimer = 0;
   let resumeFrom = 0;          // saved watch position, seconds into the movie
   let seekPreviewTimer = 0;
-  let seekSprite = null; // { interval, columns, rows, tileWidth, tileHeight, count, url, image }
+  let seekSprite = null; // { interval, columns, rows, tileWidth, tileHeight, count, sheets: [{ url, image, loaded }] }
   let seekSpritePoll = 0;
   const blobUrls = [];
   let lastVolume = 1;
@@ -3052,12 +3074,23 @@ function inlinePlayer(item, onClose, opts = {}) {
   };
 
   // Remember this viewer's audio / subtitle choice for this movie (server-side, so it
-  // survives reloads and re-logins on any device).
-  const savePrefs = () => {
+  // survives reloads and re-logins on any device). A pick the viewer made themselves
+  // (not one followed from a watch-party host) also becomes their language for every
+  // other title and episode until they change it.
+  const savePrefs = ({ audioLang = false, subLang = false } = {}) => {
+    const body = { audio: selectedAudio, subtitle: selectedSub };
+    if (audioLang) {
+      const lang = trackInfo.audio.find((t) => t.index === selectedAudio)?.language;
+      if (lang) body.audioLang = lang;
+    }
+    if (subLang) {
+      const lang = selectedSub < 0 ? 'off' : trackInfo.subtitles.find((t) => t.index === selectedSub)?.language;
+      if (lang) body.subLang = lang;
+    }
     fetch(progressUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ audio: selectedAudio, subtitle: selectedSub }),
+      body: JSON.stringify(body),
       keepalive: true,
     }).catch(() => { /* best effort */ });
   };
@@ -3219,9 +3252,12 @@ function inlinePlayer(item, onClose, opts = {}) {
         mk('+0.5s', 0.5, 'Show subtitles later'),
       );
       subList.append(row);
+    }
 
-      // Measures the subtitle against the film's own audio and corrects it, so
-      // nobody has to find the offset by hand half a minute at a time.
+    // Measures the subtitle against the film's own audio and corrects it, so nobody has
+    // to find the offset by hand half a minute at a time. A film's own (built-in) track
+    // can be off too, so it gets the button as well.
+    if (current && selectedSub >= 0) {
       const auto = document.createElement('li');
       auto.className = 'nf-track-item nf-sub-auto';
       const autoBtn = document.createElement('button');
@@ -3609,7 +3645,7 @@ function inlinePlayer(item, onClose, opts = {}) {
     if (!silent) party?.onIntent?.({ type: 'audio', audio: audioIndex });
     if (usingPackage && shakaPlayer) {
       selectedAudio = audioIndex;
-      savePrefs();
+      savePrefs({ audioLang: !silent });
       rebuildTrackLists();
       closePanel();
       if (selectPackageAudio(audioIndex)) {
@@ -3620,7 +3656,7 @@ function inlinePlayer(item, onClose, opts = {}) {
     }
     audioSwitching = true;
     selectedAudio = audioIndex;
-    savePrefs();
+    savePrefs({ audioLang: !silent });
     const abs = mediaTime();
     rebuildTrackLists();
     closePanel();
@@ -3634,7 +3670,7 @@ function inlinePlayer(item, onClose, opts = {}) {
   const applySubtitle = (subIndex, { silent = false } = {}) => {
     selectedSub = subIndex;
     if (!silent) party?.onIntent?.({ type: 'sub', sub: subIndex });
-    savePrefs();
+    savePrefs({ subLang: !silent });
     applySubtitleSelection();
     rebuildTrackLists();
     ensureSubtitleTracks();
@@ -3813,6 +3849,9 @@ function inlinePlayer(item, onClose, opts = {}) {
     clearTimeout(hideTimer);
     clearTimeout(flashTimer);
     clearTimeout(skipIndTimer);
+    clearTimeout(holdTimer);
+    window.removeEventListener('blur', endHold);
+    window.__cwPlayerReport = null;
     clearTimeout(seekPreviewTimer);
     clearTimeout(seekSpritePoll);
     const fsHost = shell.parentElement;
@@ -4078,6 +4117,104 @@ function inlinePlayer(item, onClose, opts = {}) {
   // nothing runs twice. Mouse/pen keep using click.
   let touchTap = null;
   let suppressClickUntil = 0;
+
+  // —— Hold for 2× ——
+  // Pressing and holding on the picture (finger or left mouse button) plays at 2× until
+  // released, like YouTube. Off in a theatre: the room plays at the host's pace. The
+  // rate is never saved — release puts back the viewer's chosen speed.
+  const HOLD_MS = 500;
+  const HOLD_RATE = 2;
+  let holdTimer = 0;
+  let holdPointer = null;  // { id, x, y } while a press might become a hold
+  let holding = false;
+  const startHold = () => {
+    holdTimer = 0;
+    if (destroyed || v.paused || v.ended || !panel.hidden) { holdPointer = null; return; }
+    holding = true;
+    // The press is no longer a tap / click / double-tap.
+    touchTap = null;
+    lastTapAt = 0;
+    clearTimeout(tapTimer);
+    try { v.playbackRate = Math.max(HOLD_RATE, playbackSpeed); } catch { /* ignore */ }
+    holdBadge.classList.add('is-on');
+    hideControlsNow();
+  };
+  const endHold = () => {
+    clearTimeout(holdTimer);
+    holdTimer = 0;
+    holdPointer = null;
+    if (!holding) return;
+    holding = false;
+    suppressClickUntil = Date.now() + 600;
+    try { v.playbackRate = playbackSpeed; } catch { /* ignore */ }
+    holdBadge.classList.remove('is-on');
+  };
+  const onHoldPointerDown = (e) => {
+    if (party || holding || isControlTarget(e.target)) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    endHold();
+    holdPointer = { id: e.pointerId, x: e.clientX, y: e.clientY };
+    holdTimer = setTimeout(startHold, HOLD_MS);
+  };
+  const onHoldPointerMove = (e) => {
+    // A press that wanders off is a swipe/drag, not a hold.
+    if (!holdPointer || holding || e.pointerId !== holdPointer.id) return;
+    if (Math.hypot(e.clientX - holdPointer.x, e.clientY - holdPointer.y) > 24) endHold();
+  };
+  const onHoldPointerEnd = (e) => {
+    if (holdPointer && e.pointerId === holdPointer.id) endHold();
+  };
+  if (!party) {
+    shell.addEventListener('pointerdown', onHoldPointerDown, { passive: true, capture: true });
+    shell.addEventListener('pointermove', onHoldPointerMove, { passive: true, capture: true });
+    shell.addEventListener('pointerup', onHoldPointerEnd, { passive: true, capture: true });
+    shell.addEventListener('pointercancel', onHoldPointerEnd, { passive: true, capture: true });
+    // A long press must not open the browser's "Save video / Copy" menu.
+    shell.addEventListener('contextmenu', (e) => {
+      if ((holdPointer || holding) && !isControlTarget(e.target)) e.preventDefault();
+    });
+    // Losing the window mid-hold (app switch, alt-tab) never leaves it stuck at 2×.
+    window.addEventListener('blur', endHold);
+    v.addEventListener('pause', endHold);
+  }
+
+  // What the Activity dashboard shows for this player: sent with each presence ping.
+  window.__cwPlayerReport = () => {
+    if (destroyed) return null;
+    let bitrate = 0;
+    try {
+      if (usingPackage && shakaPlayer) bitrate = Number(shakaPlayer.getStats()?.streamBandwidth) || 0;
+      else if (hls && hls.levels?.[hls.currentLevel]) bitrate = Number(hls.levels[hls.currentLevel].bitrate) || 0;
+    } catch { /* stats are optional */ }
+    let buffer = 0;
+    try {
+      for (let i = 0; i < v.buffered.length; i += 1) {
+        if (v.buffered.start(i) <= v.currentTime + 0.5 && v.buffered.end(i) >= v.currentTime) buffer = v.buffered.end(i) - v.currentTime;
+      }
+    } catch { /* ignore */ }
+    let dropped = 0;
+    try { dropped = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality().droppedVideoFrames : 0; } catch { /* ignore */ }
+    const audio = trackInfo.audio.find((t) => t.index === selectedAudio);
+    const sub = (trackInfo.subtitles || []).find((t) => t.index === selectedSub);
+    return {
+      itemId: item.id,
+      paused: v.paused,
+      speed: v.playbackRate || 1,
+      position: mediaTime(),
+      duration: totalDuration(),
+      width: v.videoWidth || 0,
+      height: v.videoHeight || 0,
+      bitrate,
+      buffer: Math.round(buffer),
+      dropped,
+      audio: audio?.label || '',
+      subtitle: selectedSub >= 0 ? (sub?.label || 'On') : '',
+      mode: usingPackage ? 'package' : (usingHls ? 'transcode' : 'direct'),
+      fullscreen: realFs() || shell.classList.contains('nf-player--fs'),
+      screen: `${window.screen?.width || 0}x${window.screen?.height || 0}`,
+    };
+  };
+
   const onTouchPointerDown = (e) => {
     if (e.pointerType !== 'touch' || isControlTarget(e.target)) { touchTap = null; return; }
     touchTap = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now() };
@@ -4124,30 +4261,53 @@ function inlinePlayer(item, onClose, opts = {}) {
   const SEEK_FRAME_BUCKET = 2;
   let lastLivePreviewUrl = '';
   let livePreviewToken = 0;
+  let lastSeekTarget = -1;
+
+  // The box takes the shape of the film (letterbox already cropped server-side).
+  const setSeekThumbAspect = (w, h) => {
+    if (w > 0 && h > 0) seekThumb.style.aspectRatio = `${w} / ${h}`;
+  };
+
+  const loadSeekSheet = (n) => {
+    const sheet = seekSprite?.sheets[n];
+    if (!sheet || sheet.image) return;
+    const img = new Image();
+    sheet.image = img;
+    img.onload = () => {
+      sheet.loaded = true;
+      if (destroyed || seekPreview.hidden || lastSeekTarget < 0) return;
+      applySpriteFrame(lastSeekTarget);
+    };
+    img.onerror = () => { sheet.image = null; };
+    img.src = sheet.url;
+  };
 
   const applySpriteFrame = (targetSec) => {
-    if (!seekSprite?.image) return false;
+    if (!seekSprite) return false;
     const {
-      interval, columns, rows, tileWidth, tileHeight, count, url,
+      interval, columns, rows, tileWidth, tileHeight, count, sheets,
     } = seekSprite;
-    const idx = Math.min(
-      count - 1,
-      Math.max(0, Math.floor(Math.max(0, targetSec) / interval)),
-    );
-    const col = idx % columns;
-    const row = Math.floor(idx / columns);
-    const displayW = seekThumb.clientWidth || tileWidth;
-    const displayH = seekThumb.clientHeight || tileHeight;
-    const scaleX = displayW / tileWidth;
-    const scaleY = displayH / tileHeight;
-    seekThumb.style.backgroundImage = `url("${url}")`;
-    seekThumb.style.backgroundSize = `${columns * tileWidth * scaleX}px ${rows * tileHeight * scaleY}px`;
-    seekThumb.style.backgroundPosition = `-${col * tileWidth * scaleX}px -${row * tileHeight * scaleY}px`;
-    seekThumb.style.backgroundRepeat = 'no-repeat';
+    const idx = Math.min(count - 1, Math.max(0, Math.floor(Math.max(0, targetSec) / interval)));
+    const perSheet = columns * rows;
+    const sheet = sheets[Math.floor(idx / perSheet)];
+    if (!sheet) return false;
+    if (!sheet.loaded) {
+      loadSeekSheet(Math.floor(idx / perSheet));
+      return false;
+    }
+    const local = idx % perSheet;
+    const col = local % columns;
+    const row = Math.floor(local / columns);
+    setSeekThumbAspect(tileWidth, tileHeight);
+    const scale = (seekThumb.clientWidth || tileWidth) / tileWidth;
+    seekThumb.style.backgroundImage = `url("${sheet.url}")`;
+    seekThumb.style.backgroundSize = `${sheet.image.naturalWidth * scale}px ${sheet.image.naturalHeight * scale}px`;
+    seekThumb.style.backgroundPosition = `-${col * tileWidth * scale}px -${row * tileHeight * scale}px`;
     seekPreview.classList.add('is-ready');
     return true;
   };
 
+  // Exact frame for the spot, only while that stretch of the storyboard isn't built yet.
   const loadLiveFrame = (targetSec) => {
     const bucket = Math.floor(Math.max(0, targetSec) / SEEK_FRAME_BUCKET) * SEEK_FRAME_BUCKET;
     const url = `/seek-preview/${item.id}/frame.jpg?t=${bucket}`;
@@ -4156,11 +4316,12 @@ function inlinePlayer(item, onClose, opts = {}) {
     const token = ++livePreviewToken;
     const img = new Image();
     img.onload = () => {
-      if (destroyed || token !== livePreviewToken || seekSprite?.image) return;
+      if (destroyed || token !== livePreviewToken) return;
+      if (applySpriteFrame(lastSeekTarget)) return;
+      setSeekThumbAspect(img.naturalWidth, img.naturalHeight);
       seekThumb.style.backgroundImage = `url("${url}")`;
       seekThumb.style.backgroundSize = 'cover';
       seekThumb.style.backgroundPosition = 'center';
-      seekThumb.style.backgroundRepeat = 'no-repeat';
       seekPreview.classList.add('is-ready');
     };
     img.src = url;
@@ -4173,16 +4334,23 @@ function inlinePlayer(item, onClose, opts = {}) {
     const dur = totalDuration();
     const target = dur > 0 ? ratio * dur : 0;
     const x = ratio * width;
+    lastSeekTarget = target;
 
     seekTimeEl.textContent = formatPlayerTime(target);
     seekCursor.style.left = `${x}px`;
     seekCursor.hidden = false;
 
-    const previewWidth = seekPreview.offsetWidth || 168;
+    if (seekSprite && !seekSprite.warmed) {
+      // First scrub: fetch the rest of the storyboard so the whole bar is instant.
+      seekSprite.warmed = true;
+      seekSprite.sheets.forEach((_, n) => loadSeekSheet(n));
+    }
+
+    seekPreview.hidden = false;
+    const previewWidth = seekPreview.offsetWidth || 240;
     const pad = previewWidth / 2 + 4;
     const previewX = Math.min(width - pad, Math.max(pad, x));
     seekPreview.style.left = `${previewX}px`;
-    seekPreview.hidden = false;
 
     if (dur > 0) {
       if (!applySpriteFrame(target)) {
@@ -4194,23 +4362,27 @@ function inlinePlayer(item, onClose, opts = {}) {
   };
 
   const attachSeekSprite = (meta) => {
-    if (!meta?.ready || !meta.url) return;
-    const img = new Image();
-    img.onload = () => {
-      if (destroyed) return;
-      seekSprite = {
-        interval: Number(meta.interval) || 10,
-        columns: Number(meta.columns) || 10,
-        rows: Number(meta.rows) || 1,
-        tileWidth: Number(meta.tileWidth) || 160,
-        tileHeight: Number(meta.tileHeight) || 90,
-        count: Number(meta.count) || 1,
-        url: meta.url,
-        image: img,
-      };
-      seekPreview.classList.add('is-ready');
+    if (!meta?.ready || !Array.isArray(meta.sheets) || !meta.sheets.length) return;
+    const prev = seekSprite;
+    seekSprite = {
+      interval: Number(meta.interval) || 10,
+      columns: Number(meta.columns) || 10,
+      rows: Number(meta.rows) || 10,
+      tileWidth: Number(meta.tileWidth) || 320,
+      tileHeight: Number(meta.tileHeight) || 180,
+      count: Number(meta.count) || 1,
+      // Keep sheets already fetched when a poll adds newly built ones.
+      sheets: meta.sheets.map((url) => prev?.sheets.find((s) => s.url === url) || { url, image: null, loaded: false }),
+      warmed: false,
     };
-    img.src = meta.url;
+    setSeekThumbAspect(seekSprite.tileWidth, seekSprite.tileHeight);
+    // The sheet around the resume point, so the first hover is already there.
+    const idx = Math.floor((v.currentTime || 0) / seekSprite.interval);
+    loadSeekSheet(Math.min(seekSprite.sheets.length - 1, Math.floor(idx / (seekSprite.columns * seekSprite.rows))));
+    if (prev?.warmed) {
+      seekSprite.warmed = true;
+      seekSprite.sheets.forEach((_, n) => loadSeekSheet(n));
+    }
   };
 
   const warmSeekSprite = () => {
@@ -4220,13 +4392,9 @@ function inlinePlayer(item, onClose, opts = {}) {
         .then((r) => (r.ok ? r.json() : null))
         .then((meta) => {
           if (destroyed || !meta) return;
-          if (meta.ready) {
-            attachSeekSprite(meta);
-            return;
-          }
-          if (meta.generating) {
-            seekSpritePoll = setTimeout(poll, 2000);
-          }
+          if (meta.ready) attachSeekSprite(meta);
+          // Sheets land one at a time while it builds; pick each up as it appears.
+          if (meta.generating) seekSpritePoll = setTimeout(poll, meta.ready ? 5000 : 2500);
         })
         .catch(() => {
           if (!destroyed) seekSpritePoll = setTimeout(poll, 4000);
@@ -4478,7 +4646,7 @@ function inlinePlayer(item, onClose, opts = {}) {
     // Everything the hero shows is already in the library payload — no extra fetch.
     const facts = (s) => {
       const m = (s.episode ? nextEpisode.item : mediaItems.find((x) => x.id === s.id)) || {};
-      const backdrop = m.hasBackdrop ? `/backdrop/${m.id}`
+      const backdrop = m.hasBackdrop ? `/backdrop/${m.id}${m.thumbVersion ? `?v=${encodeURIComponent(m.thumbVersion)}` : ''}`
         : (m.seriesBackdrop && m.series?.key ? `/backdrop/series/${encodeURIComponent(m.series.key)}` : '');
       const meta = [];
       if (s.episode) {
@@ -4489,7 +4657,7 @@ function inlinePlayer(item, onClose, opts = {}) {
         if (s.year || m.year) meta.push(String(s.year || m.year));
         meta.push(s.seriesKey ? 'Series' : (m.runtimeLabel || ''));
         if (!s.seriesKey && m.id) meta.push(languageLabel(m));
-        if (m.certification) meta.push(m.certification);
+        if (certLabel(m.certification)) meta.push(certLabel(m.certification));
         meta.push(...(s.match?.length ? s.match : (m.genres || [])).slice(0, 2));
       }
       return {
@@ -4704,6 +4872,16 @@ function inlinePlayer(item, onClose, opts = {}) {
         canAddSubtitles = data.canAddSubtitles !== false;
         if (trackInfo.duration > 0) knownDuration = trackInfo.duration;
         if (selectedAudio < 0 && trackInfo.audio.length) selectedAudio = trackInfo.audio[0].index;
+        // Admin-set default language for this film (e.g. Telugu on a Telugu-Hindi release).
+        if (Number.isFinite(Number(data.defaultAudio)) && trackInfo.audio.some((a) => a.index === Number(data.defaultAudio))) {
+          trackInfo.defaultAudio = Number(data.defaultAudio);
+          trackInfo.defaultAudioAdmin = Boolean(data.defaultAudioAdmin);
+          selectedAudio = trackInfo.defaultAudio;
+        }
+        // The viewer's own saved languages (from any earlier title or episode).
+        if (trackInfo.audio.some((a) => a.index === data.preferredAudio)) trackInfo.preferredAudio = data.preferredAudio;
+        const ds = data.defaultSubtitle;
+        if (ds === -1 || trackInfo.subtitles.some((s) => s.index === ds)) trackInfo.preferredSub = ds;
         updateProgress();
         rebuildTrackLists();
         if (!packageReady && (data.packageStatus === 'pending' || data.packageStatus === 'processing')) {
@@ -4732,13 +4910,21 @@ function inlinePlayer(item, onClose, opts = {}) {
       if (ps != null && (ps === -1 || trackInfo.subtitles.some((su) => su.index === ps))) selectedSub = ps;
     }
     // Restore the viewer's last audio / subtitle choice for this movie, if still valid.
-    if (saved.audio !== null && trackInfo.audio.some((a) => a.index === saved.audio)) {
+    // An admin default beats a saved choice that merely equals the file's own first
+    // track (viewers who never touched the audio menu were saved on it automatically).
+    const nativeFirst = trackInfo.audio[0]?.index ?? 0;
+    const passiveSave = trackInfo.defaultAudioAdmin && saved.audio === nativeFirst;
+    if (saved.audio !== null && !passiveSave && trackInfo.audio.some((a) => a.index === saved.audio)) {
       selectedAudio = saved.audio;
     }
     if (saved.subtitle !== null
       && (saved.subtitle === -1 || trackInfo.subtitles.some((s) => s.index === saved.subtitle))) {
       selectedSub = saved.subtitle;
     }
+    // A language the viewer chose stays theirs on every title until they pick another.
+    // (In a watch party the host's choice still wins.)
+    if (!party && trackInfo.preferredAudio !== undefined) selectedAudio = trackInfo.preferredAudio;
+    if (!party && trackInfo.preferredSub !== undefined) selectedSub = trackInfo.preferredSub;
     if (resumeFrom > 0) {
       lastGoodTime = resumeFrom;
       if (!party) showPlayerToast(`Resuming from ${formatPlayerTime(resumeFrom)}`, { ms: 3500 });
@@ -4826,7 +5012,8 @@ function hasMovieInfo(item) {
 
 async function fetchMovieInfo(item, { refresh = false } = {}) {
   if (!refresh && infoCache.has(item.id)) return infoCache.get(item.id);
-  const res = await fetch(`/api/media/${item.id}/info`, refresh ? { method: 'POST' } : undefined);
+  // item.infoUrl: a film that isn't in the library yet (OTT releases).
+  const res = await fetch(item.infoUrl || `/api/media/${item.id}/info`, refresh && !item.infoUrl ? { method: 'POST' } : undefined);
   if (!res.ok) throw new Error('Could not load details.');
   const data = await res.json();
   infoCache.set(item.id, data);
@@ -5137,8 +5324,14 @@ function renderInfo(dlg, item, data) {
   dlg.querySelector('.info-tagline').textContent = data.tagline || '';
 
   const backdrop = dlg.querySelector('.info-backdrop');
-  if (data.hasBackdrop) {
-    backdrop.style.backgroundImage = `url("/backdrop/${item.id}")`;
+  if (item.ott) {
+    // Not in the library: TMDB's own images, nothing served from /backdrop or /thumb.
+    const url = data.backdropUrl || item.ott.poster;
+    backdrop.style.backgroundImage = url ? `url("${encodeURI(url)}")` : '';
+    dlg.classList.toggle('has-backdrop', Boolean(url));
+    dlg.classList.toggle('is-poster-hero', !data.backdropUrl && Boolean(url));
+  } else if (data.hasBackdrop) {
+    backdrop.style.backgroundImage = `url("/backdrop/${item.id}${item.thumbVersion ? `?v=${encodeURIComponent(item.thumbVersion)}` : ''}")`;
     dlg.classList.add('has-backdrop');
   } else {
     // Fall back to the poster so the hero is never an empty grey slab.
@@ -5149,7 +5342,7 @@ function renderInfo(dlg, item, data) {
   const bits = [
     data.year || '',
     data.runtimeLabel || '',
-    data.certification || '',
+    certLabel(data.certification),
     audioLanguagesOf(item).join(', '),
   ].filter(Boolean);
   dlg.querySelector('.info-line').textContent = bits.join('  ·  ');
@@ -5200,7 +5393,9 @@ function renderInfo(dlg, item, data) {
     closeInfoSheet(dlg);
     if (!document.querySelector('.nf-player')) inlinePlayer(item);
   });
-  actions.append(play);
+  // OTT releases: Add (queue the download) stands where Play would be.
+  if (item.ott) actions.append(item.ott.button());
+  else actions.append(play);
   if (isLibraryVideo(item)) actions.append(myListButton(myListRefFor(item)));
   playSheetTrailer(dlg, data.trailer);
 
@@ -5331,13 +5526,15 @@ function renderInfo(dlg, item, data) {
   addFact('Country', (data.countries || []).join(', '));
   addFact('Awards', data.awards || '');
   addFact('Box office', data.boxOffice || '');
-  addFact('File', item.name);
-  addFact('Size', fmt(item.size));
+  if (!item.ott) {
+    addFact('File', item.name);
+    addFact('Size', fmt(item.size));
+  }
 
   // —— Admin: fix a wrong match ——
   const admin = dlg.querySelector('.info-admin');
   admin.innerHTML = '';
-  if (permissions.rename) {
+  if (permissions.rename && !item.ott) {
     const renameBtn = document.createElement('button');
     renameBtn.type = 'button';
     renameBtn.className = 'info-secondary';
@@ -5600,7 +5797,7 @@ function renderSeries(dlg, group, data) {
 
   const years = info.year ? (info.endYear && info.endYear !== info.year ? `${info.year}–${info.endYear}` : String(info.year)) : '';
   const seasonsLabel = `${group.seasons.length} season${group.seasons.length === 1 ? '' : 's'}`;
-  dlg.querySelector('.info-line').textContent = [years, seasonsLabel, info.certification || ''].filter(Boolean).join('  ·  ');
+  dlg.querySelector('.info-line').textContent = [years, seasonsLabel, certLabel(info.certification)].filter(Boolean).join('  ·  ');
 
   // —— Ratings ——
   const ratings = dlg.querySelector('.info-ratings');
@@ -6384,14 +6581,132 @@ async function renameMediaItem(item, onDone) {
   }
 }
 
+/** Who is streaming / part-way through these titles. Null if the check fails; it never blocks a delete. */
+async function fetchViewers(ids) {
+  try {
+    const r = await fetch('/api/manage/viewers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids }),
+    });
+    return r.ok ? await r.json() : null;
+  } catch {
+    return null;
+  }
+}
+
+function viewerAgo(iso) {
+  const days = Math.floor((Date.now() - Date.parse(iso)) / 86400000);
+  if (!(days >= 0)) return '';
+  return days === 0 ? 'Today' : days === 1 ? 'Yesterday' : `${days} days ago`;
+}
+
+function viewerNode(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text != null) n.textContent = text;
+  return n;
+}
+
+/** One person: avatar, name, what they're doing, and how far in they are. */
+function viewerRow(v, kind, prefix) {
+  const li = viewerNode('li', 'viewer-row');
+  // Viewers without an email are the vault PC itself (see viewersOf on the server).
+  const pc = !/@/.test(v.who);
+  const avatar = viewerNode('span', `viewer-avatar${pc ? ' is-pc' : ''}`);
+  avatar.setAttribute('aria-hidden', 'true');
+  if (pc) {
+    avatar.innerHTML = '<svg viewBox="0 0 20 20" width="15" height="15"><path fill="currentColor" d="M3 5.25A2.25 2.25 0 0 1 5.25 3h9.5A2.25 2.25 0 0 1 17 5.25v6.5A2.25 2.25 0 0 1 14.75 14H11v1.5h1.75a.75.75 0 0 1 0 1.5h-5.5a.75.75 0 0 1 0-1.5H9V14H5.25A2.25 2.25 0 0 1 3 11.75v-6.5Zm2.25-.75a.75.75 0 0 0-.75.75v6.5c0 .41.34.75.75.75h9.5a.75.75 0 0 0 .75-.75v-6.5a.75.75 0 0 0-.75-.75h-9.5Z"/></svg>';
+  } else {
+    avatar.textContent = v.who.replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase() || '?';
+  }
+  const text = viewerNode('span', 'viewer-text');
+  const name = viewerNode('span', 'viewer-name', v.who);
+  name.title = pc ? 'The vault PC (superadmin), no email sign-in' : v.who;
+  const sub = viewerNode('span', 'viewer-sub');
+  const at = formatPlayerTime(v.position);
+  sub.textContent = kind === 'now'
+    ? [prefix, v.device, v.state === 'paused' ? `Paused at ${at}` : `At ${at}`].filter(Boolean).join(' · ')
+    : [prefix, `Stopped at ${at}`, viewerAgo(v.updatedAt)].filter(Boolean).join(' · ');
+  text.append(name, sub);
+  const pct = v.duration ? Math.min(100, Math.max(2, (v.position / v.duration) * 100)) : 0;
+  const bar = viewerNode('span', 'viewer-progress');
+  bar.setAttribute('aria-label', `${Math.round(pct)}% watched`);
+  const fill = viewerNode('span');
+  fill.style.width = `${pct}%`;
+  bar.append(fill);
+  li.append(avatar, text, bar);
+  return li;
+}
+
+/**
+ * The "who will this affect" block for a delete confirm. `labelFor(id)` names the title
+ * on each row when several titles are being deleted at once (else return '').
+ */
+function viewerGroupsNode(data, labelFor = () => '') {
+  const wrap = viewerNode('div', 'viewer-groups');
+  const group = (kind, title, note) => {
+    const rows = data.items.flatMap((r) => r[kind].map((v) => viewerRow(v, kind, labelFor(r.id))));
+    if (!rows.length) return;
+    const g = viewerNode('section', `viewer-group is-${kind}`);
+    const head = viewerNode('div', 'viewer-group-head');
+    head.append(viewerNode('span', 'viewer-dot'), viewerNode('span', 'viewer-group-title', `${title} · ${rows.length}`));
+    const list = viewerNode('ul', 'viewer-list');
+    list.setAttribute('role', 'list');
+    list.append(...rows);
+    g.append(head, list, viewerNode('p', 'viewer-note', note));
+    wrap.append(g);
+  };
+  group('now', 'Watching now', 'Deleting stops their playback straight away.');
+  group('partway', 'Partway through', 'They lose their place and can’t finish it.');
+  if (!wrap.children.length) {
+    const ok = viewerNode('p', 'viewer-clear');
+    ok.innerHTML = '<svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M10 2a8 8 0 1 0 0 16 8 8 0 0 0 0-16Zm3.53 6.03-4 4a.75.75 0 0 1-1.06 0l-2-2a.75.75 0 1 1 1.06-1.06L9 10.44l3.47-3.47a.75.75 0 1 1 1.06 1.06Z"/></svg>';
+    ok.append('Nobody is watching it or partway through.');
+    wrap.append(ok);
+  }
+  return wrap;
+}
+
+/** In-app delete confirm with the people it affects. Resolves true when Delete is pressed. */
+function confirmDeleteDialog(item, { isMovie, label }) {
+  const dlg = document.getElementById('delete-confirm');
+  if (!dlg || typeof dlg.showModal !== 'function') {
+    return Promise.resolve(confirm(`Delete “${label}”? This cannot be undone.`));
+  }
+  const title = dlg.querySelector('#delete-confirm-title');
+  const body = dlg.querySelector('.delete-confirm-body');
+  const viewersBox = dlg.querySelector('.delete-confirm-viewers');
+  const go = dlg.querySelector('.delete-confirm-go');
+  title.textContent = `Delete “${label}”?`;
+  body.textContent = isMovie
+    ? 'The movie file is removed from the PC for everyone. This can’t be undone.'
+    : 'This file is removed for everyone. This can’t be undone.';
+  go.textContent = isMovie ? 'Delete movie' : 'Delete';
+  go.disabled = true;
+  viewersBox.replaceChildren(viewerNode('p', 'viewer-checking', 'Checking who’s watching…'));
+  const token = (confirmDeleteDialog.token = (confirmDeleteDialog.token || 0) + 1);
+  fetchViewers([item.id]).then((data) => {
+    if (token !== confirmDeleteDialog.token || !dlg.open) return;
+    viewersBox.replaceChildren(data
+      ? viewerGroupsNode(data)
+      : viewerNode('p', 'viewer-checking', 'Couldn’t check who’s watching.'));
+    if (data?.watchingNow) go.textContent = 'Delete anyway';
+    go.disabled = false;
+  });
+  dlg.returnValue = '';
+  dlg.showModal();
+  dlg.querySelector('.delete-confirm-cancel').focus();
+  return new Promise((resolve) => {
+    dlg.addEventListener('close', () => resolve(dlg.returnValue === 'delete'), { once: true });
+  });
+}
+
 async function deleteMediaItem(item) {
   const isMovie = item.source === 'folder';
   if (!permissions.delete || (isMovie && !isAdmin)) return;
   const label = displayTitle(item) || item.name || 'this item';
-  const ok = confirm(isMovie
-    ? `Delete the movie “${label}”? This removes the actual file from the PC folder and cannot be undone.`
-    : `Delete “${label}”? This cannot be undone.`);
-  if (!ok) return;
+  if (!(await confirmDeleteDialog(item, { isMovie, label }))) return;
   try {
     const r = await fetch(`/api/media/${item.id}`, { method: 'DELETE' });
     const body = await r.json().catch(() => ({}));
@@ -6682,7 +6997,7 @@ function mountItem(item, index, { posterGrid = false, shelf = false, resume = fa
     ? 'Movies'
     : (item.albumName || (item.albumId ? 'Album' : 'Uploads'));
   const when = new Date(item.createdAt).toLocaleString();
-  // addedBy is only present for the superadmin — the server strips it for everyone else.
+  // addedBy is only present for canSeeAddedBy() users — the server strips it for everyone else.
   const addedBy = item.addedBy ? ` · Added by ${item.addedBy}` : '';
   const dubbed = activeLanguage !== 'all' && isDubbedForLanguage(item, activeLanguage);
   const dubTag = dubbed ? ' · Dubbed' : '';
@@ -6952,7 +7267,8 @@ function renderPendingFiles() {
   }
   fileList.hidden = false;
   fileList.innerHTML = pendingFiles.map((file, i) => `
-    <li>
+    <li data-i="${i}">
+      <span class="file-list-bar" aria-hidden="true"></span>
       <span class="file-list-name" title="${escapeHtml(file.name)}">${escapeHtml(file.name)}</span>
       <span class="file-list-size">${fmt(file.size)}</span>
       <button type="button" class="file-list-remove" data-i="${i}" aria-label="Remove ${escapeHtml(file.name)}">×</button>
@@ -7029,14 +7345,120 @@ async function createAlbumFromInput() {
   }
 }
 
-async function uploadOne(file, albumId) {
-  const fd = new FormData();
-  fd.append('file', file, file.name);
-  if (albumId) fd.append('albumId', albumId);
-  const r = await fetch('/api/media', { method: 'POST', body: fd });
+// Resumable chunked upload (server: lib/chunk-upload.js). A single POST per file
+// failed for phone videos — Cloudflare drops bodies over 100 MB and any network blip
+// or iPhone screen lock lost the whole file. Chunks retry and resume from the
+// server's byte count, so a dropped connection only costs the chunk in flight.
+const UPLOAD_MAX_RETRIES = 40;
+const uploadSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+class UploadHttpError extends Error {
+  constructor(message, statusCode, body) { super(message); this.statusCode = statusCode; this.body = body || {}; }
+}
+
+async function uploadJson(url, opts) {
+  const r = await fetch(url, opts);
   const body = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(body.error || `Failed: ${file.name}`);
+  if (!r.ok) throw new UploadHttpError(body.error || `Upload failed (${r.status})`, r.status, body);
   return body;
+}
+
+/** Waits until the page is visible and online again (iOS freezes hidden tabs). */
+function waitForUploadNetwork() {
+  if (document.visibilityState === 'visible' && navigator.onLine !== false) return Promise.resolve();
+  return new Promise((resolve) => {
+    const check = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine !== false) {
+        document.removeEventListener('visibilitychange', check);
+        window.removeEventListener('online', check);
+        resolve();
+      }
+    };
+    document.addEventListener('visibilitychange', check);
+    window.addEventListener('online', check);
+  });
+}
+
+const retryableUpload = (err) => !(err instanceof UploadHttpError) || err.statusCode === 409 || err.statusCode >= 500 && err.statusCode !== 507;
+
+async function uploadOne(file, albumId, onProgress = () => {}) {
+  const fingerprint = `${file.name}|${file.size}|${file.lastModified || 0}`;
+  let session = null;
+  let offset = 0;
+  let failures = 0;
+  for (;;) {
+    try {
+      await waitForUploadNetwork();
+      if (!session) {
+        session = await uploadJson('/api/uploads', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: file.name, size: file.size, type: file.type, albumId, fingerprint }),
+        });
+        offset = session.received || 0;
+      }
+      onProgress(offset / file.size);
+      while (offset < file.size) {
+        const end = Math.min(file.size, offset + (session.chunkSize || 8 * 1024 * 1024));
+        // Read the slice into memory first: iOS sometimes stalls streaming a Blob
+        // slice from the Photos picker, and a buffer makes Content-Length exact.
+        const chunk = await file.slice(offset, end).arrayBuffer();
+        const res = await uploadJson(`/api/uploads/${session.uploadId}?offset=${offset}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: chunk,
+        });
+        offset = res.received;
+        failures = 0;
+        onProgress(offset / file.size);
+      }
+      return await uploadJson(`/api/uploads/${session.uploadId}/complete`, { method: 'POST' });
+    } catch (err) {
+      if (err instanceof UploadHttpError && err.statusCode === 404 && session) session = null; // expired → restart
+      else if (!retryableUpload(err)) throw err;
+      failures += 1;
+      if (failures > UPLOAD_MAX_RETRIES) throw new Error(`${file.name}: connection kept failing. Tap Upload to resume.`);
+      if (err instanceof UploadHttpError && typeof err.body.received === 'number') offset = err.body.received;
+      else if (session) {
+        try { offset = (await uploadJson(`/api/uploads/${session.uploadId}`)).received; } catch { /* retry below */ }
+      }
+      await uploadSleep(Math.min(30000, 1000 * 2 ** Math.min(failures - 1, 5)));
+    }
+  }
+}
+
+let uploadWakeLock = null;
+async function holdUploadWakeLock(on) {
+  try {
+    if (on && !uploadWakeLock && navigator.wakeLock) {
+      uploadWakeLock = await navigator.wakeLock.request('screen');
+      uploadWakeLock.addEventListener('release', () => { uploadWakeLock = null; });
+    } else if (!on && uploadWakeLock) {
+      await uploadWakeLock.release();
+      uploadWakeLock = null;
+    }
+  } catch { /* unsupported or denied */ }
+}
+let uploadsRunning = false;
+window.addEventListener('beforeunload', (e) => {
+  if (!uploadsRunning) return;
+  e.preventDefault();
+  e.returnValue = '';
+});
+document.addEventListener('visibilitychange', () => {
+  // iOS drops the wake lock when the page hides; take it back on return.
+  if (uploadsRunning && document.visibilityState === 'visible') holdUploadWakeLock(true);
+});
+
+function setFileProgress(index, fraction, state) {
+  const li = fileList.querySelector(`li[data-i="${index}"]`);
+  if (!li) return;
+  const bar = li.querySelector('.file-list-bar');
+  if (bar) bar.style.width = `${Math.round(Math.max(0, Math.min(1, fraction)) * 100)}%`;
+  const size = li.querySelector('.file-list-size');
+  if (size && state) size.textContent = state;
+  li.classList.toggle('is-done', state === 'Done');
+  li.classList.toggle('is-failed', state === 'Failed');
 }
 
 async function runUploads() {
@@ -7053,25 +7475,40 @@ async function runUploads() {
   uploadBtn.disabled = true;
   browseFile.disabled = true;
   createAlbumBtn.disabled = true;
+  uploadsRunning = true;
+  holdUploadWakeLock(true);
+  fileList.querySelectorAll('.file-list-remove').forEach((b) => { b.hidden = true; });
+  const totalBytes = files.reduce((sum, f) => sum + f.size, 0) || 1;
+  let doneBytes = 0;
   let done = 0;
   let failed = 0;
+  const failedFiles = [];
   try {
-    for (const file of files) {
+    for (const [i, file] of files.entries()) {
       done += 1;
       uploadBtn.textContent = `Uploading ${done}/${files.length}…`;
-      setStatus(status, `Uploading ${file.name} (${done}/${files.length})…`);
+      setFileProgress(i, 0, '0%');
       try {
-        await uploadOne(file, albumId);
+        await uploadOne(file, albumId, (f) => {
+          const pct = Math.round(((doneBytes + f * file.size) / totalBytes) * 100);
+          setFileProgress(i, f, `${Math.round(f * 100)}%`);
+          setStatus(status, `Uploading ${done}/${files.length} · ${pct}% — keep this screen open`);
+        });
+        setFileProgress(i, 1, 'Done');
       } catch (err) {
         failed += 1;
+        failedFiles.push(file);
+        setFileProgress(i, 0, 'Failed');
         setStatus(status, err.message || `Failed: ${file.name}`, 'error');
       }
+      doneBytes += file.size;
     }
-    pendingFiles = [];
+    // Failed files stay queued so tapping Upload again resumes them where they stopped.
+    pendingFiles = failedFiles;
     fileInput.value = '';
-    renderPendingFiles();
-    await loadAlbums();
-    await load();
+    if (!failed) renderPendingFiles();
+    await loadAlbums().catch(() => {});
+    await load().catch(() => {});
     if (albumId) {
       activeAlbum = albumId;
       storageSet(ALBUM_KEY, albumId);
@@ -7083,13 +7520,16 @@ async function runUploads() {
       suppressUpdateUntil = Date.now() + 15000;
       setTimeout(closeUploadSheet, 700);
     } else {
-      setStatus(status, `Finished with ${failed} error${failed === 1 ? '' : 's'}.`, 'error');
+      renderPendingFiles();
+      setStatus(status, `${failed} file${failed === 1 ? '' : 's'} didn't finish — tap Upload to resume.`, 'error');
     }
   } finally {
+    uploadsRunning = false;
+    holdUploadWakeLock(false);
     uploadBtn.textContent = 'Upload';
     browseFile.disabled = false;
     createAlbumBtn.disabled = false;
-    syncUploadReady();
+    uploadBtn.disabled = !pendingFiles.length || !selectedAlbumId;
   }
 }
 
@@ -7106,7 +7546,14 @@ function bindUploadSheet() {
   uploadSheet.addEventListener('click', (e) => {
     if (e.target === uploadSheet) closeUploadSheet();
   });
-  browseFile.addEventListener('click', () => fileInput.click());
+  browseFile.addEventListener('click', () => {
+    // iOS copies (and may convert) every picked video before the page sees any of
+    // them — with many clips the picker's tick looks dead for minutes. Say so.
+    if (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) {
+      setStatus(status, 'After tapping ✓, iPhone needs a moment to prepare videos — keep this screen open.');
+    }
+    fileInput.click();
+  });
   fileInput.addEventListener('change', () => {
     const next = Array.from(fileInput.files || []);
     if (!next.length) return;
@@ -7438,6 +7885,13 @@ const REQUEST_STATUS_META = {
   declined: { label: 'Not possible', chip: 'is-declined' },
 };
 
+// Canned replies for the admin request editor; each also sets the status.
+const REQUEST_QUICK_REPLIES = [
+  { label: 'Already there', status: 'added', text: "It's already in Cinewave — search for it in the library." },
+  { label: 'Not out yet', status: 'pending', text: "No good copy is out yet — I'll add it once there is." },
+  { label: 'Not possible', status: 'declined', text: 'Not possible right now.' },
+];
+
 function requestFacts(r) {
   return [r.year, r.language].filter(Boolean).join(' · ');
 }
@@ -7549,15 +8003,19 @@ function presenceIsWatching() {
 function presencePing(force = false) {
   if (document.hidden) return;
   const now = Date.now();
-  if (!force && now - presenceLastPing < PRESENCE_PING_MS - 500) return;
+  // A film playing reports every 15 s so Activity's "now playing" stays close to real time.
+  const every = typeof window.__cwPlayerReport === 'function' ? PRESENCE_PING_MS / 2 : PRESENCE_PING_MS;
+  if (!force && now - presenceLastPing < every - 500) return;
   const engaged = now - presenceLastInteraction < PRESENCE_INTERACTION_WINDOW_MS;
   const watching = presenceIsWatching();
-  if (!engaged && !watching) return; // nothing to report; the updates poll keeps "tab open" alive
+  let player = null;
+  try { player = typeof window.__cwPlayerReport === 'function' ? window.__cwPlayerReport() : null; } catch { player = null; }
+  if (!engaged && !watching && !player) return; // nothing to report; the updates poll keeps "tab open" alive
   presenceLastPing = now;
   fetch('/api/presence/ping', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ engaged, watching }),
+    body: JSON.stringify({ engaged, watching, player }),
     keepalive: true,
   }).catch(() => {});
 }
@@ -7587,7 +8045,7 @@ function presenceLeave() {
     mark();
   }, { passive: true, capture: true });
   document.addEventListener('play', mark, true);
-  setInterval(() => presencePing(), PRESENCE_PING_MS);
+  setInterval(() => presencePing(), PRESENCE_PING_MS / 2);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) presenceLeave();
     else presencePing(true);
@@ -7595,48 +8053,21 @@ function presenceLeave() {
   window.addEventListener('pagehide', presenceLeave);
 })();
 
-/* —— Show more info: who is using Cinewave (passkey-gated) —— */
+/* —— Activity: who is watching what, on which device (admins, when turned on in Settings) —— */
 const insightsSheet = document.querySelector('#insights-sheet');
 const insightsBtn = document.querySelector('#insights-btn');
-const insightsLockForm = document.querySelector('#insights-lock');
-const insightsCode = document.querySelector('#insights-code');
-const insightsPasskey = document.querySelector('#insights-passkey');
-const insightsUnlockBtn = document.querySelector('#insights-unlock');
-const insightsLockStatus = document.querySelector('#insights-lock-status');
 const insightsPanel = document.querySelector('#insights-panel');
 const insightsList = document.querySelector('#insights-list');
 const insightsEmpty = document.querySelector('#insights-empty');
 const insightsStatus = document.querySelector('#insights-status');
 const insightsUpdated = document.querySelector('#insights-updated');
-const INSIGHTS_UNLOCK_KEY = 'cinewave.insights.unlock';
-const INSIGHTS_PASSKEY_LENGTH = 4;
 const INSIGHTS_REFRESH_MS = 5000;
 
 let insightsRefreshTimer = null;
-let insightsCooldownTimer = null;
 let insightsLoading = false;
-
-function insightsUnlockToken() {
-  try {
-    const raw = sessionStorage.getItem(INSIGHTS_UNLOCK_KEY);
-    if (!raw) return '';
-    const rec = JSON.parse(raw);
-    if (!rec?.token || !(Number(rec.exp) > Date.now() + 5000)) {
-      sessionStorage.removeItem(INSIGHTS_UNLOCK_KEY);
-      return '';
-    }
-    return String(rec.token);
-  } catch {
-    return '';
-  }
-}
-
-function insightsStoreUnlock(token, exp) {
-  try {
-    if (token) sessionStorage.setItem(INSIGHTS_UNLOCK_KEY, JSON.stringify({ token, exp }));
-    else sessionStorage.removeItem(INSIGHTS_UNLOCK_KEY);
-  } catch { /* private mode: the passkey is asked for again next time */ }
-}
+let insightsView = 'now';
+let insightsData = null;
+const insightsOpenPeople = new Set();
 
 function formatDuration(ms) {
   const totalSec = Math.max(0, Math.round((Number(ms) || 0) / 1000));
@@ -7683,6 +8114,85 @@ function formatRelative(ms, now) {
 }
 
 const INSIGHTS_ROLE_LABEL = { superadmin: 'Superadmin', admin: 'Admin', guest: 'Guest' };
+const INSIGHTS_MODE_LABEL = { package: 'Packaged stream', transcode: 'Live transcode', direct: 'Direct play', download: 'Download' };
+const INSIGHTS_MODE_HINT = {
+  package: 'Pre-encoded adaptive stream: lightest on the PC',
+  transcode: 'Encoded live on the GPU while watching',
+  direct: 'Original file sent as is',
+  download: 'Saving the file to a device',
+};
+const INSIGHTS_FORM_LABEL = { phone: 'Phone', tablet: 'Tablet', desktop: 'Computer', tv: 'TV' };
+const INSIGHTS_FORM_ICON = {
+  phone: '<path fill="currentColor" d="M6.75 2A1.75 1.75 0 0 0 5 3.75v12.5c0 .97.78 1.75 1.75 1.75h6.5A1.75 1.75 0 0 0 15 16.25V3.75A1.75 1.75 0 0 0 13.25 2h-6.5Zm-.25 1.75a.25.25 0 0 1 .25-.25h6.5a.25.25 0 0 1 .25.25v12.5a.25.25 0 0 1-.25.25h-6.5a.25.25 0 0 1-.25-.25V3.75ZM8.75 14a.75.75 0 0 0 0 1.5h2.5a.75.75 0 0 0 0-1.5h-2.5Z"/>',
+  tablet: '<path fill="currentColor" d="M4.75 2A1.75 1.75 0 0 0 3 3.75v12.5c0 .97.78 1.75 1.75 1.75h10.5A1.75 1.75 0 0 0 17 16.25V3.75A1.75 1.75 0 0 0 15.25 2H4.75ZM4.5 3.75a.25.25 0 0 1 .25-.25h10.5a.25.25 0 0 1 .25.25v12.5a.25.25 0 0 1-.25.25H4.75a.25.25 0 0 1-.25-.25V3.75ZM8.75 14a.75.75 0 0 0 0 1.5h2.5a.75.75 0 0 0 0-1.5h-2.5Z"/>',
+  desktop: '<path fill="currentColor" d="M3.75 3A1.75 1.75 0 0 0 2 4.75v8.5c0 .97.78 1.75 1.75 1.75h4.5v1.5H6.5a.75.75 0 0 0 0 1.5h7a.75.75 0 0 0 0-1.5h-1.75V15h4.5A1.75 1.75 0 0 0 18 13.25v-8.5A1.75 1.75 0 0 0 16.25 3H3.75Zm-.25 1.75a.25.25 0 0 1 .25-.25h12.5a.25.25 0 0 1 .25.25v8.5a.25.25 0 0 1-.25.25H3.75a.25.25 0 0 1-.25-.25v-8.5Z"/>',
+  tv: '<path fill="currentColor" d="M6.47 2.22a.75.75 0 0 1 1.06 0L10 4.69l2.47-2.47a.75.75 0 1 1 1.06 1.06L11.81 5h4.44c.97 0 1.75.78 1.75 1.75v8.5A1.75 1.75 0 0 1 16.25 17H3.75A1.75 1.75 0 0 1 2 15.25v-8.5C2 5.78 2.78 5 3.75 5h4.44L6.47 3.28a.75.75 0 0 1 0-1.06ZM3.75 6.5a.25.25 0 0 0-.25.25v8.5c0 .14.11.25.25.25h12.5a.25.25 0 0 0 .25-.25v-8.5a.25.25 0 0 0-.25-.25H3.75Z"/>',
+};
+
+function insightsIcon(form) {
+  return `<svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">${INSIGHTS_FORM_ICON[form] || INSIGHTS_FORM_ICON.desktop}</svg>`;
+}
+
+function formatMbps(bps) {
+  const n = Number(bps) || 0;
+  if (n <= 0) return '0 Mbps';
+  if (n < 1e6) return `${Math.max(1, Math.round(n / 1e3))} kbps`;
+  return `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} Mbps`;
+}
+
+function formatBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let v = n / 1024;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i += 1; }
+  return `${v.toFixed(v < 10 ? 1 : 0)} ${units[i]}`;
+}
+
+function formatMediaTime(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const ss = String(s % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
+}
+
+function formatUptime(sec) {
+  return formatDuration((Number(sec) || 0) * 1000);
+}
+
+let countryNames = null;
+function countryName(code) {
+  const c = String(code || '').toUpperCase();
+  if (!/^[A-Z]{2}$/.test(c) || c === 'XX' || c === 'T1') return '';
+  try {
+    countryNames = countryNames || new Intl.DisplayNames([], { type: 'region' });
+    return countryNames.of(c) || c;
+  } catch {
+    return c;
+  }
+}
+
+function qualityLabel(height) {
+  const h = Number(height) || 0;
+  if (!h) return '';
+  if (h >= 2000) return '4K';
+  if (h >= 1300) return '1440p';
+  if (h >= 1000) return '1080p';
+  if (h >= 700) return '720p';
+  return `${h}p`;
+}
+
+function personName(u) {
+  return u?.email || u?.ip || 'Unknown';
+}
+
+function whereLabel(d, { skipIp = '' } = {}) {
+  if (!d) return '';
+  const net = d.lan ? 'Home network' : (countryName(d.country) || 'Internet');
+  return [net, d.ip && d.ip !== skipIp ? d.ip : ''].filter(Boolean).join(' · ');
+}
 
 function insightsUserLine(u, now) {
   const parts = [];
@@ -7697,81 +8207,407 @@ function insightsUserLine(u, now) {
   return parts.join(' · ');
 }
 
-function renderInsights(data) {
-  if (!insightsList || !data) return;
+/** Simple single-series bar chart (accent hue), hover/focus tooltips via data-tip. */
+function insightsBars(rows, { valueOf, labelOf, tipOf, tickEvery = 1, compact = false, floor = 1 }) {
+  // The floor keeps a single minute from filling the whole chart.
+  const max = Math.max(floor, ...rows.map(valueOf));
+  const bars = rows.map((r, i) => {
+    const v = valueOf(r);
+    const pct = v > 0 ? Math.max(3, (v / max) * 100) : 0;
+    const tick = i % tickEvery === 0 || i === rows.length - 1 ? escapeHtml(labelOf(r)) : '';
+    return `<div class="ins-bar" tabindex="0" data-tip="${escapeHtml(tipOf(r))}" aria-label="${escapeHtml(tipOf(r))}">
+        <span class="ins-bar-track"><span class="ins-bar-fill${v > 0 ? '' : ' is-zero'}" style="height:${pct.toFixed(1)}%"></span></span>
+        <small>${tick}</small>
+      </div>`;
+  }).join('');
+  return `<div class="ins-bars${compact ? ' is-compact' : ''}" role="img">${bars}</div>`;
+}
+
+/** Ranked horizontal bars: label, bar, value. */
+function insightsRank(rows, { total }) {
+  if (!rows.length) return '<p class="insights-empty">No plays in the last 7 days.</p>';
+  const max = Math.max(1, ...rows.map((r) => r.value));
+  return `<ul class="ins-rank" role="list">${rows.map((r) => `
+      <li>
+        <span class="ins-rank-label">${r.icon || ''}${escapeHtml(r.label)}</span>
+        <span class="ins-rank-bar"><i style="width:${Math.max(2, (r.value / max) * 100).toFixed(1)}%"></i></span>
+        <span class="ins-rank-value">${escapeHtml(r.text)}${total ? ` <small>${Math.round((r.value / total) * 100)}%</small>` : ''}</span>
+      </li>`).join('')}</ul>`;
+}
+
+function dayLabel(dk, { short = false } = {}) {
+  const [y, m, d] = String(dk).split('-').map(Number);
+  const date = new Date(y, (m || 1) - 1, d || 1);
+  try {
+    return short
+      ? date.toLocaleDateString([], { day: 'numeric' })
+      : date.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
+  } catch {
+    return dk;
+  }
+}
+
+function renderInsightsSummary(data) {
+  const box = document.querySelector('#insights-summary');
+  if (!box) return;
+  const c = data.counts || {};
+  const sv = data.server || {};
+  const today = (data.stats?.daily || []).slice(-1)[0] || {};
+  const tiles = [
+    { value: c.streams || 0, label: c.downloads ? `Streaming · ${c.downloads} downloading` : 'Streaming now', live: (c.streams || 0) > 0 },
+    { value: (c.active || 0), label: `Using now · ${(c.active || 0) + (c.idle || 0)} online` },
+    { value: formatMbps(sv.bandwidth), label: 'Upload now' },
+    { value: formatDuration(today.watchMs || 0), label: `Watched today · ${today.plays || 0} plays` },
+  ];
+  box.innerHTML = tiles.map((t) => `
+    <div class="insights-stat${t.live ? ' is-active' : ''}"><strong>${escapeHtml(String(t.value))}</strong><span>${escapeHtml(t.label)}</span></div>`).join('');
+}
+
+function renderInsightsStreams(data) {
+  const box = document.querySelector('#insights-streams');
+  const note = document.querySelector('#insights-stream-note');
+  if (!box) return;
+  const streams = Array.isArray(data.streams) ? data.streams : [];
+  if (note) note.textContent = streams.length ? `${streams.length} active` : '';
+  if (!streams.length) {
+    box.innerHTML = '<p class="insights-empty insights-empty-card">Nothing is playing right now.</p>';
+    return;
+  }
+  box.innerHTML = streams.map((st) => {
+    const pct = st.duration > 0 ? Math.min(100, (st.position / st.duration) * 100) : 0;
+    const d = st.device || {};
+    const q = qualityLabel(st.height);
+    const stateLabel = { playing: 'Playing', paused: 'Paused', buffering: 'Buffering', downloading: 'Downloading' }[st.state] || st.state;
+    const who = st.email || d.ip || 'Someone';
+    const chips = [
+      [INSIGHTS_MODE_LABEL[st.mode] || st.mode, INSIGHTS_MODE_HINT[st.mode] || '', `is-${st.mode}`],
+      q ? [q + (st.width ? ` · ${st.width}×${st.height}` : ''), 'Picture being shown', ''] : null,
+      st.bitrate ? [formatMbps(st.bitrate), 'Stream bitrate', ''] : null,
+      [`↑ ${formatMbps(st.bandwidth)}`, 'Upload to this device right now', ''],
+      st.speed && st.speed !== 1 ? [`${st.speed}×`, 'Playback speed', ''] : null,
+      st.audio ? [`🔊 ${st.audio}`, 'Audio track', ''] : null,
+      st.subtitle ? [`CC ${st.subtitle}`, 'Subtitles', ''] : null,
+      st.buffer ? [`${st.buffer}s buffered`, 'Seconds loaded ahead', ''] : null,
+      st.dropped > 50 ? [`${st.dropped} dropped frames`, 'Frames the device could not show in time', 'is-warn'] : null,
+    ].filter(Boolean);
+    const thumb = `/thumb/${encodeURIComponent(st.itemId)}${st.thumbVersion ? `?v=${encodeURIComponent(st.thumbVersion)}` : ''}`;
+    return `
+      <article class="ins-stream is-${escapeHtml(st.state)}">
+        <img class="ins-stream-thumb" src="${thumb}" alt="">
+        <div class="ins-stream-main">
+          <div class="ins-stream-top">
+            <div class="ins-stream-title">
+              <strong>${escapeHtml(st.title)}</strong>
+              <small>${escapeHtml([st.episode, st.year].filter(Boolean).join(' · '))}</small>
+            </div>
+            <span class="ins-state is-${escapeHtml(st.state)}">${escapeHtml(stateLabel)}</span>
+          </div>
+          <div class="ins-stream-who">
+            <span class="ins-who-name">${escapeHtml(who)}${st.me ? ' <em class="insights-user-you">you</em>' : ''}</span>
+            <span class="ins-who-device">${insightsIcon(d.form)} ${escapeHtml(d.label || '')}</span>
+            <span class="ins-who-where">${escapeHtml(whereLabel(d, { skipIp: who }))}</span>
+          </div>
+          ${st.mode === 'download'
+            ? `<div class="ins-progress-row"><span>${escapeHtml(formatBytes(st.bytes))} sent</span><span>started ${escapeHtml(formatRelative(st.startedAt, data.now))}</span></div>`
+            : `<div class="ins-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(pct)}"><i style="width:${pct.toFixed(2)}%"></i></div>
+               <div class="ins-progress-row"><span>${escapeHtml(formatMediaTime(st.position))} / ${escapeHtml(formatMediaTime(st.duration))}</span><span>${Math.round(pct)}% · watched ${escapeHtml(formatDuration(st.watchMs))}</span></div>`}
+          <div class="ins-chips">${chips.map(([t, tip, cls]) => `<span class="ins-chip ${cls}" title="${escapeHtml(tip)}">${escapeHtml(t)}</span>`).join('')}</div>
+        </div>
+      </article>`;
+  }).join('');
+}
+
+function renderInsightsServer(data) {
+  const box = document.querySelector('#insights-server');
+  if (!box) return;
+  const sv = data.server || {};
+  const c = data.counts || {};
+  const memPct = sv.memTotal ? Math.round((sv.memUsed / sv.memTotal) * 100) : 0;
+  const meter = (pct) => `<span class="ins-meter${pct >= 85 ? ' is-hot' : ''}"><i style="width:${Math.min(100, Math.max(0, pct))}%"></i></span>`;
+  const p = sv.pipeline;
+  const rows = [
+    { label: 'CPU', value: sv.cpu == null ? '…' : `${sv.cpu}%`, extra: sv.cpu == null ? '' : meter(sv.cpu) },
+    { label: 'Memory', value: `${formatBytes(sv.memUsed)} of ${formatBytes(sv.memTotal)}`, extra: meter(memPct) },
+    sv.disk ? {
+      label: 'Library disk',
+      value: `${formatBytes(sv.disk.free)} free of ${formatBytes(sv.disk.total)}`,
+      extra: meter(sv.disk.total ? ((sv.disk.total - sv.disk.free) / sv.disk.total) * 100 : 0),
+    } : null,
+    { label: 'Live transcodes', value: `${c.transcodes || 0} of ${sv.transcodeSlots || 0} slots`, extra: meter(sv.transcodeSlots ? ((c.transcodes || 0) / sv.transcodeSlots) * 100 : 0) },
+    { label: 'Upload now', value: formatMbps(sv.bandwidth) },
+    p ? {
+      label: 'Encode queue',
+      value: p.encoding.length
+        ? p.encoding.map((j) => `${j.name} ${Math.round(j.progress)}%`).join(', ') + (p.queued ? ` · ${p.queued} waiting` : '')
+        : (p.queued ? `${p.queued} waiting` : 'Idle'),
+    } : null,
+    p ? { label: 'Library streams', value: `${p.ready} ready${p.failed ? ` · ${p.failed} failed` : ''}` } : null,
+    { label: 'Cinewave up for', value: `${formatUptime(sv.uptime)} · PC up ${formatUptime(sv.hostUptime)}` },
+  ].filter(Boolean);
+  box.innerHTML = rows.map((r) => `
+    <div class="ins-server-row"><span>${escapeHtml(r.label)}</span><strong>${escapeHtml(r.value)}</strong>${r.extra || ''}</div>`).join('');
+}
+
+function renderInsightsPeople(data) {
+  if (!insightsList) return;
   const now = Number(data.now) || Date.now();
   const users = Array.isArray(data.users) ? data.users : [];
-  const counts = data.counts || {};
-  const setCount = (id, n) => {
-    const el = document.querySelector(id);
-    if (el) el.textContent = String(Number(n) || 0);
-  };
-  setCount('#insights-active-count', counts.active);
-  setCount('#insights-online-count', (Number(counts.active) || 0) + (Number(counts.idle) || 0));
-  setCount('#insights-total-count', counts.total ?? users.length);
-
   insightsList.innerHTML = users.map((u) => {
-    const name = u.email || u.ip || 'Unknown';
+    const name = personName(u);
     const role = INSIGHTS_ROLE_LABEL[u.role] || (u.role ? 'Member' : 'No longer allowed');
     const statusLabel = u.status === 'active' ? 'Using now' : u.status === 'idle' ? 'Tab open, not using' : 'Offline';
-    const tooltip = [
-      `All time: ${formatDuration(u.totalMs)} over ${u.runs || 0} session${u.runs === 1 ? '' : 's'}`,
-      u.firstSeen ? `First seen ${formatRelative(u.firstSeen, now)}` : '',
-      u.email && u.ip ? `Last address ${u.ip}` : '',
-    ].filter(Boolean).join('\n');
+    const open = insightsOpenPeople.has(u.key);
+    const avg = u.runs ? u.totalMs / u.runs : 0;
+    const facts = [
+      ['Watched this week', formatDuration(u.weekWatchMs)],
+      ['Watched in total', formatDuration(u.watchMs)],
+      ['Time in Cinewave', `${formatDuration(u.totalMs)} · ${u.runs || 0} visits`],
+      ['Average visit', formatDuration(avg)],
+      ['Titles watched', String(u.titles || 0)],
+      ['Data today', formatBytes(u.bytesToday)],
+      ['Data this week', formatBytes(u.bytesWeek)],
+      ['Data in total', formatBytes(u.bytesTotal)],
+      ['First seen', formatRelative(u.firstSeen, now)],
+      ['Last address', u.ip || '—'],
+    ];
+    const devices = (u.devices || []).map((d) => `
+      <li>${insightsIcon(d.form)}<span><strong>${escapeHtml(d.label)}</strong><small>${escapeHtml([whereLabel(d), formatRelative(d.lastSeen, now)].filter(Boolean).join(' · '))}</small></span></li>`).join('');
+    const recent = (u.recent || []).map((r) => {
+      const pct = r.duration > 0 ? Math.round((r.position / r.duration) * 100) : 0;
+      return `<li><span><strong>${escapeHtml(r.title)}${r.episode ? ` · ${escapeHtml(r.episode)}` : ''}</strong><small>${escapeHtml([formatRelative(r.end, now), r.device, INSIGHTS_MODE_LABEL[r.mode]].filter(Boolean).join(' · '))}</small></span><em>${escapeHtml(r.mode === 'download' ? 'Download' : `${formatDuration(r.watchMs)}${pct ? ` · ${pct}%` : ''}`)}</em></li>`;
+    }).join('');
+    const spark = insightsBars(u.daily || [], {
+      valueOf: (r) => r.watchMs,
+      labelOf: (r) => dayLabel(r.day, { short: true }),
+      tipOf: (r) => `${dayLabel(r.day)}: ${formatDuration(r.watchMs)} watched`,
+      tickEvery: 13,
+      compact: true,
+      floor: 30 * 60000,
+    });
     return `
-      <li class="insights-user is-${escapeHtml(u.status)}" title="${escapeHtml(tooltip)}">
-        <span class="insights-dot" role="img" aria-label="${statusLabel}"></span>
-        <div class="insights-user-main">
-          <strong class="insights-user-name">
-            <span class="insights-user-email">${escapeHtml(name)}</span>
-            ${u.me ? '<em class="insights-user-you">you</em>' : ''}
-          </strong>
-          <small class="insights-user-meta">${escapeHtml(role)} · ${escapeHtml(insightsUserLine(u, now))}</small>
-        </div>
-        <div class="insights-user-time">
-          <strong>${escapeHtml(formatDuration(u.todayMs))} today</strong>
-          <small>${escapeHtml(formatDuration(u.totalMs))} in total</small>
+      <li class="insights-user is-${escapeHtml(u.status)}${open ? ' is-open' : ''}" data-key="${escapeHtml(u.key)}">
+        <button type="button" class="insights-user-row" aria-expanded="${open}">
+          <span class="insights-dot" role="img" aria-label="${statusLabel}"></span>
+          <span class="insights-user-main">
+            <strong class="insights-user-name">
+              <span class="insights-user-email">${escapeHtml(name)}</span>
+              ${u.me ? '<em class="insights-user-you">you</em>' : ''}
+            </strong>
+            <small class="insights-user-meta">${escapeHtml(role)} · ${escapeHtml(insightsUserLine(u, now))}${u.devices?.[0] ? ` · ${escapeHtml(u.devices[0].label)}` : ''}</small>
+          </span>
+          <span class="insights-user-time">
+            <strong>${escapeHtml(formatDuration(u.todayMs))} today</strong>
+            <small>${escapeHtml(formatDuration(u.totalMs))} in total</small>
+          </span>
+          <svg class="insights-chevron" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M5.22 7.72a.75.75 0 0 1 1.06 0L10 11.44l3.72-3.72a.75.75 0 1 1 1.06 1.06l-4.25 4.25a.75.75 0 0 1-1.06 0L5.22 8.78a.75.75 0 0 1 0-1.06Z"/></svg>
+        </button>
+        <div class="insights-user-detail"${open ? '' : ' hidden'}>
+          <dl class="ins-facts">${facts.map(([k, v]) => `<div><dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd></div>`).join('')}</dl>
+          <div class="ins-detail-cols">
+            <section><h4>Watching, last 14 days</h4>${spark}</section>
+            <section><h4>Devices</h4>${devices ? `<ul class="ins-devices" role="list">${devices}</ul>` : '<p class="insights-empty">No devices yet.</p>'}</section>
+          </div>
+          <section><h4>Recently watched</h4>${recent ? `<ul class="ins-recent" role="list">${recent}</ul>` : '<p class="insights-empty">Nothing watched since tracking began.</p>'}</section>
         </div>
       </li>`;
   }).join('');
   if (insightsEmpty) insightsEmpty.hidden = users.length > 0;
-  if (insightsUpdated) insightsUpdated.textContent = `Live · refreshes every ${Math.round(INSIGHTS_REFRESH_MS / 1000)}s · ${new Date().toLocaleTimeString()}`;
 }
 
-function insightsShowLock({ message = '', kind = '' } = {}) {
-  stopInsightsRefresh();
-  if (insightsPanel) insightsPanel.hidden = true;
-  if (insightsLockForm) insightsLockForm.hidden = false;
-  if (insightsLockStatus) setStatus(insightsLockStatus, message, kind);
-  insightsSetPasskey('');
-  if (insightsSheet?.open) requestAnimationFrame(() => insightsPasskey?.focus());
+function renderInsightsStats(data) {
+  const box = document.querySelector('#insights-stats');
+  if (!box) return;
+  const st = data.stats || {};
+  const daily = st.daily || [];
+  const today = daily[daily.length - 1] || {};
+  const tiles = [
+    [formatDuration(st.weekWatchMs), 'Watched, last 7 days'],
+    [String(st.weekPlays || 0), 'Plays, last 7 days'],
+    [String(today.peak || 0), 'Most streams at once today'],
+    [formatBytes(today.bytes), 'Data sent today'],
+  ];
+  const watchTotal = (st.forms || []).reduce((s, r) => s + r.watchMs, 0);
+  const modeTotal = (st.modes || []).reduce((s, r) => s + r.watchMs, 0);
+  const top = (st.topTitles || []).map((t, i) => `
+    <li><span class="ins-top-rank">${i + 1}</span><img src="/thumb/${encodeURIComponent(t.itemId)}${t.thumbVersion ? `?v=${encodeURIComponent(t.thumbVersion)}` : ''}" alt="" loading="lazy" decoding="async">
+      <span><strong>${escapeHtml(t.title)}${t.episode ? ` · ${escapeHtml(t.episode)}` : ''}</strong><small>${t.viewers} ${t.viewers === 1 ? 'person' : 'people'} · ${t.plays} ${t.plays === 1 ? 'play' : 'plays'}</small></span>
+      <em>${escapeHtml(formatDuration(t.watchMs))}</em></li>`).join('');
+  const hours = (st.hours || []).map((ms, h) => ({ h, ms }));
+  const hourName = (h) => {
+    try { return new Date(2000, 0, 1, h).toLocaleTimeString([], { hour: 'numeric' }); } catch { return `${h}:00`; }
+  };
+  box.innerHTML = `
+    <div class="insights-summary ins-stat-tiles">${tiles.map(([v, l]) => `<div class="insights-stat"><strong>${escapeHtml(v)}</strong><span>${escapeHtml(l)}</span></div>`).join('')}</div>
+    <section class="ins-card">
+      <div class="insights-section-head"><h3>Watch time, last 14 days</h3></div>
+      ${insightsBars(daily, {
+        valueOf: (r) => r.watchMs,
+        labelOf: (r) => dayLabel(r.day, { short: true }),
+        tipOf: (r) => `${dayLabel(r.day)}: ${formatDuration(r.watchMs)} watched · ${r.plays} plays · ${r.viewers} ${r.viewers === 1 ? 'person' : 'people'} · peak ${r.peak} at once · ${formatBytes(r.bytes)} sent`,
+        tickEvery: 1,
+        floor: 60 * 60000,
+      })}
+    </section>
+    <div class="ins-stats-grid">
+      <section class="ins-card">
+        <div class="insights-section-head"><h3>Top titles, last 7 days</h3></div>
+        ${top ? `<ol class="ins-top" role="list">${top}</ol>` : '<p class="insights-empty">No plays in the last 7 days.</p>'}
+      </section>
+      <section class="ins-card">
+        <div class="insights-section-head"><h3>Devices</h3><span>watch time, 7 days</span></div>
+        ${insightsRank((st.forms || []).map((r) => ({ label: INSIGHTS_FORM_LABEL[r.label] || r.label, icon: insightsIcon(r.label), value: r.watchMs, text: formatDuration(r.watchMs) })), { total: watchTotal })}
+        <div class="insights-section-head"><h3>How it was streamed</h3></div>
+        ${insightsRank((st.modes || []).map((r) => ({ label: INSIGHTS_MODE_LABEL[r.label] || r.label, value: r.watchMs, text: formatDuration(r.watchMs) })), { total: modeTotal })}
+      </section>
+    </div>
+    <section class="ins-card">
+      <div class="insights-section-head"><h3>Busiest hours, last 7 days</h3></div>
+      ${insightsBars(hours, {
+        valueOf: (r) => r.ms,
+        labelOf: (r) => hourName(r.h),
+        tipOf: (r) => `${hourName(r.h)}: ${formatDuration(r.ms)} of watching started`,
+        tickEvery: 6,
+        floor: 30 * 60000,
+      })}
+    </section>
+    <p class="insights-foot">Watch time comes from the streams themselves, so the TV and Android apps count too. History began when this dashboard was added.</p>`;
 }
 
-function insightsShowPanel() {
-  if (insightsLockForm) insightsLockForm.hidden = true;
-  if (insightsPanel) insightsPanel.hidden = false;
-  if (insightsStatus) setStatus(insightsStatus, '');
-  loadInsights().catch(() => {});
-  startInsightsRefresh();
+/**
+ * Audience: how many people Cinewave has and how engaged they are, using the usual
+ * product-analytics measures (DAU / WAU / MAU, stickiness, retention, activation).
+ */
+function renderInsightsAudience(data) {
+  const box = document.querySelector('#insights-audience');
+  if (!box) return;
+  const a = data.audience || {};
+  if (a.error || !a.daily) {
+    box.innerHTML = `<p class="insights-empty">Audience numbers are not available${a.error ? `: ${escapeHtml(a.error)}` : ''}.</p>`;
+    return;
+  }
+  const st = data.stats || {};
+  const pct = (x) => (x == null ? '—' : `${Math.round(x * 100)}%`);
+  const acc = a.accounts || {};
+  const f = a.funnel || {};
+  const ret = a.retention || {};
+  const comp = st.completion || {};
+  const since = (ms) => {
+    try { return new Date(ms).toLocaleDateString([], { day: 'numeric', month: 'short' }); } catch { return ''; }
+  };
+  const stickNote = a.stickiness >= 0.5 ? 'Great' : a.stickiness >= 0.2 ? 'Healthy' : 'Low';
+  const tile = (value, label, hint, cls = '') => `
+    <div class="insights-stat${cls ? ` ${cls}` : ''}" title="${escapeHtml(hint)}"><strong>${escapeHtml(String(value))}</strong><span>${escapeHtml(label)}</span></div>`;
+
+  const tiles = [
+    tile(acc.total || 0, `Accounts · ${acc.admins || 0} admins${acc.pending ? ` · ${acc.pending} waiting` : ''}`, 'Approved email logins. Waiting = access requests not yet approved.'),
+    tile(a.dau, 'Active today (DAU)', 'Distinct people who used Cinewave today.'),
+    tile(a.wau, 'Active, 7 days (WAU)', 'Distinct people active in the last 7 days.'),
+    tile(a.mau, `Active, 30 days (MAU)${acc.total ? ` · ${pct(a.mau / acc.total)} of accounts` : ''}`, 'Distinct people active in the last 30 days.'),
+    tile(pct(a.stickiness), `Stickiness · ${stickNote}`, `Average daily actives (${a.avgDau}) ÷ monthly actives. Consumer apps: 20% is healthy, 50% is great.`, a.stickiness >= 0.2 ? 'is-good' : 'is-warn'),
+    tile(ret.rate == null ? '—' : pct(ret.rate), `Came back this week · ${ret.returned || 0} of ${ret.previous || 0}`, 'Week-over-week retention: of the people active 8–14 days ago, how many were active again in the last 7 days.'),
+    tile(a.newWeek, `New this week · ${a.newMonth} in 30 days`, 'People seen for the first time.'),
+    tile(comp.rate == null ? '—' : pct(comp.rate), `Finished what they started · ${comp.finished || 0} of ${comp.started || 0}`, 'Completion rate: titles a person watched to at least 90%, out of titles they started.'),
+  ];
+
+  const funnelRows = [
+    ['Approved', f.approved],
+    ['Set password', f.signedUp],
+    ['Visited', f.visited],
+    ['Watched', f.watched],
+    ['Watched, 30 days', f.watched30],
+  ].map(([label, value]) => ({ label, value: value || 0, text: String(value || 0) }));
+
+  const now = data.now || Date.now();
+  const dormant = (a.dormant || []).map((d) => `
+      <li>
+        <span class="aud-who"><strong>${escapeHtml(d.email)}</strong><small>${escapeHtml(d.role === 'admin' ? 'Admin' : 'Guest')}${d.signedUp ? '' : ' · never set a password'}</small></span>
+        <span class="aud-when">${d.lastSeen ? `Last seen ${escapeHtml(formatRelative(d.lastSeen, now))}` : 'Never signed in'}</span>
+      </li>`).join('');
+
+  const top = (a.top || []).map((u, i) => `
+      <li>
+        <span class="ins-top-rank">${i + 1}</span>
+        <span class="aud-who"><strong>${escapeHtml(u.email || u.ip || 'Unknown')}</strong><small>${u.titles} ${u.titles === 1 ? 'title' : 'titles'} watched</small></span>
+        <span class="aud-when">${u.days} ${u.days === 1 ? 'day' : 'days'} · ${escapeHtml(formatDuration(u.activeMs))}</span>
+      </li>`).join('');
+
+  const perViewer = st.weekViewers ? st.weekWatchMs / st.weekViewers : 0;
+
+  box.innerHTML = `
+    <div class="insights-summary ins-stat-tiles aud-tiles">${tiles.join('')}</div>
+    <section class="ins-card">
+      <div class="insights-section-head"><h3>Active people per day, last 30 days</h3><span>avg ${escapeHtml(String(a.avgDau))} a day</span></div>
+      ${insightsBars(a.daily, {
+        valueOf: (r) => r.active,
+        labelOf: (r) => dayLabel(r.day, { short: true }),
+        tipOf: (r) => `${dayLabel(r.day)}: ${r.active} ${r.active === 1 ? 'person' : 'people'} active${r.new ? ` · ${r.new} new` : ''}`,
+        tickEvery: 5,
+        floor: 3,
+      })}
+    </section>
+    <div class="ins-stats-grid">
+      <section class="ins-card">
+        <div class="insights-section-head"><h3>From invite to watching</h3><span>accounts</span></div>
+        ${insightsRank(funnelRows, { total: f.approved || 0 })}
+        <p class="insights-foot">Each step is a share of approved accounts. A big drop between two steps is where people get stuck.</p>
+      </section>
+      <section class="ins-card">
+        <div class="insights-section-head"><h3>Most regular, last 30 days</h3><span>days active</span></div>
+        ${top ? `<ol class="ins-top aud-list" role="list">${top}</ol>` : '<p class="insights-empty">Nobody was active in the last 30 days.</p>'}
+        <div class="insights-section-head"><h3>Watching, last 7 days</h3></div>
+        <ul class="aud-facts" role="list">
+          <li><span>People who watched</span><strong>${st.weekViewers || 0}</strong></li>
+          <li><span>Watch time per viewer</span><strong>${escapeHtml(formatDuration(perViewer))}</strong></li>
+          <li><span>Plays per viewer</span><strong>${st.weekViewers ? (st.weekPlays / st.weekViewers).toFixed(1) : '0'}</strong></li>
+        </ul>
+      </section>
+    </div>
+    <section class="ins-card">
+      <div class="insights-section-head"><h3>Not seen in 30 days</h3><span>${(a.dormant || []).length} of ${acc.total || 0} accounts</span></div>
+      ${dormant ? `<ul class="aud-list aud-dormant" role="list">${dormant}</ul>` : '<p class="insights-empty">Every account has been active in the last 30 days.</p>'}
+      <p class="insights-foot">Worth a reminder, or removing from Access in Settings if they no longer need it.</p>
+    </section>
+    <p class="insights-foot">People are counted once each, by login. Visits are tracked since ${escapeHtml(since(a.trackingSince))}${a.trackedDays < 30 ? `, so 30-day figures cover ${a.trackedDays} days so far` : ''}. Completion counts plays since ${st.historySince ? escapeHtml(since(st.historySince)) : 'history began'}.</p>`;
+}
+
+function renderInsights(data) {
+  if (!data) return;
+  insightsData = data;
+  renderInsightsSummary(data);
+  if (insightsView === 'now') {
+    renderInsightsStreams(data);
+    renderInsightsServer(data);
+  } else if (insightsView === 'people') {
+    renderInsightsPeople(data);
+  } else if (insightsView === 'audience') {
+    renderInsightsAudience(data);
+  } else {
+    renderInsightsStats(data);
+  }
+  if (insightsUpdated) insightsUpdated.textContent = `Live · updated ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}`;
+}
+
+function setInsightsView(view) {
+  insightsView = view;
+  document.querySelectorAll('.insights-tab').forEach((b) => {
+    const on = b.dataset.view === view;
+    b.classList.toggle('is-active', on);
+    b.setAttribute('aria-selected', String(on));
+  });
+  document.querySelectorAll('.insights-view').forEach((v) => { v.hidden = v.dataset.view !== view; });
+  if (insightsData) renderInsights(insightsData);
 }
 
 async function loadInsights({ quiet = false } = {}) {
-  const token = insightsUnlockToken();
-  if (!token) {
-    insightsShowLock();
-    return;
-  }
   if (insightsLoading) return;
   insightsLoading = true;
   try {
-    const r = await fetch('/api/insights/active-users', {
-      headers: { Authorization: `Bearer ${token}` },
-      cache: 'no-store',
-    });
-    if (r.status === 401) {
-      insightsStoreUnlock('');
-      insightsShowLock({ message: 'Your unlock expired. Enter the passkey again.' });
+    const r = await fetch('/api/activity', { cache: 'no-store' });
+    if (r.status === 403) {
+      const body = await r.json().catch(() => ({}));
+      if (insightsStatus) setStatus(insightsStatus, body.error || 'Activity is not available.', 'error');
+      if (body.disabled && insightsBtn) insightsBtn.hidden = true;
+      stopInsightsRefresh();
       return;
     }
     if (!r.ok) throw new Error(`Request failed (${r.status})`);
@@ -7797,93 +8633,14 @@ function stopInsightsRefresh() {
   insightsRefreshTimer = null;
 }
 
-function insightsSetPasskey(value) {
-  const digits = String(value || '').replace(/\D/g, '').slice(0, INSIGHTS_PASSKEY_LENGTH);
-  if (insightsPasskey && insightsPasskey.value !== digits) insightsPasskey.value = digits;
-  const cells = insightsCode ? insightsCode.querySelectorAll('.insights-code-cell') : [];
-  cells.forEach((cell, i) => {
-    cell.textContent = digits[i] ? '•' : '';
-    cell.classList.toggle('is-filled', Boolean(digits[i]));
-    cell.classList.toggle('is-current', i === digits.length);
-  });
-  if (insightsUnlockBtn) insightsUnlockBtn.disabled = digits.length !== INSIGHTS_PASSKEY_LENGTH;
-  return digits;
-}
-
-function insightsRejectPasskey(message) {
-  if (insightsCode) {
-    insightsCode.classList.remove('is-shaking');
-    // Restart the animation even if the previous one has not finished.
-    void insightsCode.offsetWidth;
-    insightsCode.classList.add('is-shaking');
-  }
-  setStatus(insightsLockStatus, message, 'error');
-  insightsSetPasskey('');
-  insightsPasskey?.focus();
-}
-
-function insightsStartCooldown(seconds) {
-  if (insightsCooldownTimer) clearInterval(insightsCooldownTimer);
-  let left = Math.max(1, Math.round(seconds));
-  if (insightsPasskey) insightsPasskey.disabled = true;
-  const tick = () => {
-    if (left <= 0) {
-      clearInterval(insightsCooldownTimer);
-      insightsCooldownTimer = null;
-      if (insightsPasskey) insightsPasskey.disabled = false;
-      setStatus(insightsLockStatus, '');
-      insightsPasskey?.focus();
-      return;
-    }
-    const m = Math.floor(left / 60);
-    const s = left % 60;
-    const wait = m ? `${m}m ${String(s).padStart(2, '0')}s` : `${s}s`;
-    setStatus(insightsLockStatus, `Too many attempts. Try again in ${wait}.`, 'error');
-    left -= 1;
-  };
-  tick();
-  insightsCooldownTimer = setInterval(tick, 1000);
-}
-
-async function submitInsightsPasskey() {
-  const passkey = insightsSetPasskey(insightsPasskey?.value);
-  if (passkey.length !== INSIGHTS_PASSKEY_LENGTH || insightsPasskey?.disabled) return;
-  if (insightsUnlockBtn) insightsUnlockBtn.disabled = true;
-  setStatus(insightsLockStatus, 'Checking…');
-  try {
-    const r = await fetch('/api/insights/unlock', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ passkey }),
-    });
-    const body = await r.json().catch(() => ({}));
-    if (r.status === 429) {
-      insightsSetPasskey('');
-      insightsStartCooldown(Number(body.retryAfter) || 60);
-      return;
-    }
-    if (r.status === 401) {
-      const left = Number(body.attemptsLeft);
-      const hint = Number.isFinite(left) && left > 0 && left <= 2 ? ` ${left} ${left === 1 ? 'try' : 'tries'} left.` : '';
-      insightsRejectPasskey(`${body.error || 'That passkey is not right.'}${hint}`);
-      return;
-    }
-    if (!r.ok || !body.token) throw new Error(body.error || 'Could not unlock.');
-    insightsStoreUnlock(body.token, Number(body.expiresAt) || Date.now() + 25 * 60 * 1000);
-    setStatus(insightsLockStatus, '');
-    insightsShowPanel();
-  } catch (err) {
-    insightsRejectPasskey(err.message || 'Could not unlock. Try again.');
-  }
-}
-
 function openInsightsSheet() {
   if (!insightsSheet) return;
   if (typeof insightsSheet.showModal === 'function' && !insightsSheet.open) insightsSheet.showModal();
   else insightsSheet.setAttribute('open', '');
   document.body.classList.add('sheet-open');
-  if (insightsUnlockToken()) insightsShowPanel();
-  else insightsShowLock();
+  if (insightsStatus) setStatus(insightsStatus, '');
+  loadInsights().catch(() => {});
+  startInsightsRefresh();
 }
 
 function closeInsightsSheet() {
@@ -7904,26 +8661,51 @@ if (insightsSheet) {
     // A tap on the scrim (outside the card) closes, like the other sheets.
     if (e.target === insightsSheet) closeInsightsSheet();
   });
-  insightsPasskey?.addEventListener('input', () => {
-    setStatus(insightsLockStatus, '');
-    const digits = insightsSetPasskey(insightsPasskey.value);
-    if (digits.length === INSIGHTS_PASSKEY_LENGTH) submitInsightsPasskey();
-  });
-  insightsPasskey?.addEventListener('focus', () => insightsCode?.classList.add('is-focused'));
-  insightsPasskey?.addEventListener('blur', () => insightsCode?.classList.remove('is-focused'));
-  insightsLockForm?.addEventListener('submit', (e) => {
-    e.preventDefault();
-    submitInsightsPasskey();
+  document.querySelectorAll('.insights-tab').forEach((b) => b.addEventListener('click', () => setInsightsView(b.dataset.view)));
+  insightsList?.addEventListener('click', (e) => {
+    const row = e.target.closest('.insights-user-row');
+    if (!row) return;
+    const li = row.closest('.insights-user');
+    const key = li?.dataset.key;
+    if (!key) return;
+    const open = !insightsOpenPeople.has(key);
+    if (open) insightsOpenPeople.add(key); else insightsOpenPeople.delete(key);
+    li.classList.toggle('is-open', open);
+    row.setAttribute('aria-expanded', String(open));
+    const detail = li.querySelector('.insights-user-detail');
+    if (detail) detail.hidden = !open;
   });
   document.querySelector('#insights-refresh')?.addEventListener('click', () => loadInsights().catch(() => {}));
-  document.querySelector('#insights-relock')?.addEventListener('click', () => {
-    insightsStoreUnlock('');
-    insightsShowLock();
-  });
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && insightsSheet.open && !insightsPanel?.hidden) loadInsights({ quiet: true }).catch(() => {});
+    if (!document.hidden && insightsSheet.open) loadInsights({ quiet: true }).catch(() => {});
   });
 }
+
+/* Settings → Activity: the superadmin turns the dashboard on or off for admins. */
+const activityPanel = document.querySelector('#activity-panel');
+const activityToggle = document.querySelector('#activity-enabled');
+activityToggle?.addEventListener('change', async () => {
+  const status = document.querySelector('#activity-settings-status');
+  const enabled = activityToggle.checked;
+  activityToggle.disabled = true;
+  try {
+    const r = await fetch('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ activity: { enabled } }),
+    });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(body.error || 'Could not save.');
+    if (insightsBtn) insightsBtn.hidden = !enabled;
+    if (!enabled) closeInsightsSheet();
+    setStatus(status, enabled ? 'On. Activity is in the account menu.' : 'Off. Activity is hidden for everyone.', 'ok');
+  } catch (err) {
+    activityToggle.checked = !enabled;
+    setStatus(status, err.message || 'Could not save.', 'error');
+  } finally {
+    activityToggle.disabled = false;
+  }
+});
 requestSheet?.addEventListener('close', () => document.body.classList.remove('sheet-open'));
 requestSheet?.addEventListener('click', (e) => {
   if (e.target === requestSheet) closeRequestSheet();
@@ -8020,16 +8802,23 @@ function renderAdminRequests() {
         <div class="req-actions">
           ${isPending && adminCanQueueRequests
             ? `<button type="button" class="primary req-add">Add to downloads</button>` : ''}
-          ${isPending
-            ? `<button type="button" class="ghost req-decline">Not possible</button>`
-            : `<button type="button" class="ghost req-edit">Edit reply</button>
-               <button type="button" class="ghost req-delete">Delete</button>`}
+          <button type="button" class="ghost req-edit">${r.comment ? 'Edit reply' : 'Reply'}</button>
+          ${!isPending ? `<button type="button" class="ghost req-delete">Delete</button>` : ''}
         </div>
         <div class="req-editor" hidden>
+          <div class="req-quick">
+            ${REQUEST_QUICK_REPLIES.map((q, i) =>
+              `<button type="button" class="req-quick-btn" data-i="${i}">${escapeHtml(q.label)}</button>`).join('')}
+          </div>
+          <select class="req-status" aria-label="Mark request as">
+            <option value="pending"${r.status === 'pending' ? ' selected' : ''}>Keep waiting</option>
+            <option value="added"${r.status === 'added' ? ' selected' : ''}>Added</option>
+            <option value="declined"${r.status === 'declined' ? ' selected' : ''}>Not possible</option>
+          </select>
           <input type="text" class="req-comment" maxlength="300"
-            placeholder="${isPending ? 'Tell them why (optional)' : 'Reply to the requester'}"
+            placeholder="Reply to the requester"
             value="${escapeHtml(r.comment || '')}">
-          <button type="button" class="primary req-editor-save">${isPending ? 'Mark not possible' : 'Save reply'}</button>
+          <button type="button" class="primary req-editor-save">Send reply</button>
           <button type="button" class="ghost req-editor-cancel">Cancel</button>
         </div>
       </div>`;
@@ -8061,16 +8850,20 @@ function renderAdminRequests() {
       editor.hidden = false;
       editor.querySelector('.req-comment')?.focus();
     };
-    rowEl.querySelector('.req-decline')?.addEventListener('click', showEditor);
     rowEl.querySelector('.req-edit')?.addEventListener('click', showEditor);
     rowEl.querySelector('.req-editor-cancel')?.addEventListener('click', () => { if (editor) editor.hidden = true; });
+    editor?.querySelectorAll('.req-quick-btn').forEach((btn) => btn.addEventListener('click', () => {
+      const q = REQUEST_QUICK_REPLIES[Number(btn.dataset.i)];
+      editor.querySelector('.req-status').value = q.status;
+      editor.querySelector('.req-comment').value = q.text;
+    }));
     rowEl.querySelector('.req-editor-save')?.addEventListener('click', () => {
+      const status = editor?.querySelector('.req-status')?.value || request?.status;
       const comment = editor?.querySelector('.req-comment')?.value.trim() || '';
-      if (request?.status === 'pending') {
-        mutateMovieRequest(id, { status: 'declined', comment: comment || 'Not possible right now.' });
-      } else {
-        mutateMovieRequest(id, { comment });
-      }
+      mutateMovieRequest(id, {
+        status,
+        comment: comment || (status === 'declined' ? 'Not possible right now.' : ''),
+      });
     });
     rowEl.querySelector('.req-delete')?.addEventListener('click', () => {
       mutateMovieRequest(id, null, 'DELETE');
@@ -8402,6 +9195,7 @@ function applyPanelVisibility() {
   if (telegramPanel) telegramPanel.hidden = !permissions.telegram;
   // Downloads is the Telegram bot's queue, so it rides on the same permission.
   if (downloadsPanel) downloadsPanel.hidden = !permissions.telegram;
+  if (openDownloads) openDownloads.hidden = !permissions.telegram;
   // Film details affect what every viewer sees on a title, so it sits with the
   // other library-wide settings rather than behind its own permission.
   if (metadataPanel) metadataPanel.hidden = !permissions.folder;
@@ -8436,6 +9230,10 @@ async function loadSettings() {
   };
   document.body.classList.toggle('is-admin', isAdmin);
   if (packagingPanel) packagingPanel.hidden = !isAdmin;
+  // Activity: the superadmin switches it on in Settings; admins then find it in the menu.
+  if (activityPanel) activityPanel.hidden = userRole !== 'superadmin';
+  if (activityToggle) activityToggle.checked = Boolean(me.activityEnabled);
+  if (insightsBtn) insightsBtn.hidden = !me.activity;
   document.body.classList.toggle('is-superadmin', userRole === 'superadmin');
   document.body.classList.toggle('is-host', isHost);
   document.body.dataset.role = userRole;
@@ -9003,6 +9801,15 @@ function renderTelegramJobs() {
     const result = job.filePath && !statusText.includes(job.filePath)
       ? `<div class="telegram-job-result">${escapeHtml(job.filePath)}</div>`
       : '';
+    // Saved files are renamed to the requested title, so show the Telegram name the
+    // bot actually picked — that's where a wrong match ("Lenin Pandiyan") shows up.
+    const picked = job.selectedResult && state !== 'queued' && state !== 'cancelled'
+      ? String(job.selectedResult.buttonText || job.selectedResult.text || '')
+        .split('\n').map((l) => l.trim()).find(Boolean) || ''
+      : '';
+    const source = picked && !statusText.includes(picked.slice(0, 40))
+      ? `<div class="telegram-job-source" title="${escapeHtml(picked)}">Telegram file: ${escapeHtml(picked.slice(0, 160))}</div>`
+      : '';
     const errorText = String(job.error || '');
     const errorAlreadyInStatus = errorText && statusText.includes(errorText);
     const error = errorText && !errorAlreadyInStatus
@@ -9019,7 +9826,7 @@ function renderTelegramJobs() {
     return `
       <div class="telegram-job ${isDone ? `is-${state}` : isActive ? 'is-active' : 'is-queued'}" data-id="${job.id}">
         <div class="telegram-job-head">
-          <strong>${escapeHtml(job.movieName)}</strong>
+          <strong>${escapeHtml(job.movieName)}${job.year && job.mediaType !== 'webseries' ? ` <span class="telegram-job-year">(${job.year})</span>` : ''}</strong>
           <span class="telegram-job-state">${jobStateLabel(state, job)}</span>
         </div>
         ${job.mediaType === 'webseries'
@@ -9029,6 +9836,7 @@ function renderTelegramJobs() {
         ${isActive || isQueued
           ? `<div class="telegram-job-progress"><div class="telegram-job-progress-bar" style="width:${isQueued ? 0 : progress}%"></div></div>`
           : ''}
+        ${source}
         ${result}
         ${error}
         <div class="telegram-job-meta">
@@ -9243,7 +10051,6 @@ if (telegramMovieForm) {
   function syncTelegramAddForm() {
     const mediaType = getTelegramMediaType();
     const isSeries = mediaType === 'webseries';
-    if (telegramMovieOptions) telegramMovieOptions.hidden = isSeries;
     if (telegramWebseriesOptions) telegramWebseriesOptions.hidden = !isSeries;
     const episodeMode = getTelegramEpisodeMode();
     if (telegramEpisodeField) telegramEpisodeField.hidden = !isSeries || episodeMode === 'all';
@@ -9262,6 +10069,174 @@ if (telegramMovieForm) {
   });
   syncTelegramAddForm();
 
+  // ---- Poster picker: look the typed title up on TMDB so people queue the real
+  // title instead of a misspelling the Telegram bots will never match. ----
+  const telegramTitleResults = document.querySelector('#telegram-title-results');
+  const telegramTitlePicked = document.querySelector('#telegram-title-picked');
+  let telegramPicked = null; // { tmdbId, title, year, mediaType, poster }
+  let telegramPickedLanguage = null; // 'Telugu' | … | '' (= any)
+  const TELEGRAM_LANGUAGES = ['Telugu', 'Tamil', 'Hindi', 'Malayalam', 'Kannada', 'English'];
+  const TMDB_LANG_NAMES = { te: 'Telugu', ta: 'Tamil', hi: 'Hindi', ml: 'Malayalam', kn: 'Kannada', en: 'English', bn: 'Bengali', mr: 'Marathi', ko: 'Korean', ja: 'Japanese' };
+  let telegramLookupTimer = null;
+  let telegramLookupSeq = 0;
+
+  function telegramTitleLabel(r) {
+    const type = r.mediaType === 'webseries' ? 'Series' : 'Movie';
+    const bits = [r.year, type];
+    if (r.language) bits.push(r.language.toUpperCase());
+    return bits.filter(Boolean).join(' · ');
+  }
+
+  function hideTelegramTitleResults() {
+    if (!telegramTitleResults) return;
+    telegramTitleResults.hidden = true;
+    telegramTitleResults.innerHTML = '';
+  }
+
+  function clearTelegramPick() {
+    telegramPicked = null;
+    telegramPickedLanguage = null;
+    if (telegramTitlePicked) {
+      telegramTitlePicked.hidden = true;
+      telegramTitlePicked.innerHTML = '';
+    }
+  }
+
+  function showTelegramPick(r) {
+    telegramPicked = r;
+    telegramMovieName.value = r.title;
+    const radio = telegramMovieForm.querySelector(`input[name="telegram-media-type"][value="${r.mediaType}"]`);
+    if (radio && !radio.checked) {
+      radio.checked = true;
+      syncTelegramAddForm();
+    }
+    if (telegramTitlePicked) {
+      telegramTitlePicked.innerHTML = `
+        ${r.poster ? `<img src="${escapeHtml(r.poster)}" alt="">` : ''}
+        <div class="telegram-title-picked-text">
+          <strong>${escapeHtml(r.title)}</strong>
+          <small>${escapeHtml(telegramTitleLabel(r))}${r.originalTitle ? ` · ${escapeHtml(r.originalTitle)}` : ''}</small>
+        </div>
+        <button type="button" class="ghost" id="telegram-title-unpick" aria-label="Clear selection">Change</button>
+        <div class="telegram-lang-row" role="group" aria-label="Audio language">
+          <span class="telegram-lang-label">Which audio?</span>
+          ${TELEGRAM_LANGUAGES.map((l) => `<button type="button" class="telegram-lang-chip" data-lang="${l}">${l}${TMDB_LANG_NAMES[r.language] === l ? ' <small>original</small>' : ''}</button>`).join('')}
+          <button type="button" class="telegram-lang-chip" data-lang="">Any</button>
+        </div>`;
+      telegramTitlePicked.hidden = false;
+    }
+    hideTelegramTitleResults();
+    telegramPickedLanguage = null;
+    const firstChip = telegramTitlePicked?.querySelector('.telegram-lang-chip');
+    if (firstChip) firstChip.focus();
+  }
+
+  function pickTelegramLanguage(lang) {
+    telegramPickedLanguage = lang;
+    telegramTitlePicked?.querySelectorAll('.telegram-lang-chip').forEach((b) => {
+      b.classList.toggle('is-selected', b.dataset.lang === lang);
+    });
+    setStatus(telegramMovieStatus, '');
+    if (telegramPicked?.mediaType === 'webseries' && telegramSeason && !telegramSeason.value) telegramSeason.focus();
+    else if (telegramAddBtn) telegramAddBtn.focus();
+  }
+
+  function renderTelegramTitleResults(results, query) {
+    if (!telegramTitleResults) return;
+    if (!results.length) {
+      telegramTitleResults.innerHTML = `<div class="telegram-title-empty">No titles found for "${escapeHtml(query)}". Check the spelling, or press Add to search Telegram with this text anyway.</div>`;
+      telegramTitleResults.hidden = false;
+      return;
+    }
+    const approxNote = results.some((r) => r.approx)
+      ? `<div class="telegram-title-empty">Nothing matches "${escapeHtml(query)}" exactly — closest titles:</div>`
+      : '';
+    telegramTitleResults.innerHTML = approxNote + results.map((r, i) => `
+      <button type="button" class="telegram-title-card" role="option" data-idx="${i}" title="${escapeHtml(r.overview || r.title)}">
+        ${r.poster
+          ? `<img src="${escapeHtml(r.poster)}" alt="" loading="lazy">`
+          : '<div class="telegram-title-noposter">No poster</div>'}
+        <span>
+          <strong>${escapeHtml(r.title)}</strong>
+          <small>${escapeHtml(telegramTitleLabel(r))}</small>
+          ${r.overview ? `<small class="telegram-title-overview">${escapeHtml(r.overview)}</small>` : ''}
+        </span>
+      </button>`).join('');
+    telegramTitleResults.hidden = false;
+    telegramTitleResults.querySelectorAll('.telegram-title-card').forEach((btn) => {
+      btn.addEventListener('click', () => showTelegramPick(results[Number(btn.dataset.idx)]));
+    });
+  }
+
+  async function lookupTelegramTitles() {
+    const q = telegramMovieName.value.trim();
+    if (q.length < 2) { hideTelegramTitleResults(); return; }
+    const seq = ++telegramLookupSeq;
+    try {
+      const params = new URLSearchParams({ q, type: getTelegramMediaType() });
+      const r = await fetch(`/api/telegram/title-search?${params}`);
+      const body = await r.json().catch(() => ({}));
+      if (seq !== telegramLookupSeq) return; // a newer keystroke won
+      if (telegramMovieName.value.trim() !== q) return;
+      // TMDB pads results with stubs that have neither a poster nor a date; they
+      // are never what someone is looking for and only push real matches down.
+      const results = (Array.isArray(body.results) ? body.results : []).filter((r) => r.poster || r.year);
+      renderTelegramTitleResults(results, q);
+    } catch {
+      if (seq === telegramLookupSeq) hideTelegramTitleResults();
+    }
+  }
+
+  telegramMovieName.addEventListener('input', () => {
+    if (telegramPicked && telegramMovieName.value.trim() !== telegramPicked.title) clearTelegramPick();
+    clearTimeout(telegramLookupTimer);
+    telegramLookupTimer = setTimeout(lookupTelegramTitles, 350);
+  });
+  telegramMovieName.addEventListener('focus', () => {
+    if (!telegramPicked && telegramMovieName.value.trim().length >= 2 && telegramTitleResults?.hidden) {
+      lookupTelegramTitles();
+    }
+  });
+  const telegramTouchKeyboard = () => window.matchMedia?.('(hover: none) and (pointer: coarse)').matches;
+  telegramMovieName.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && telegramTitleResults && !telegramTitleResults.hidden) {
+      e.preventDefault();
+      hideTelegramTitleResults();
+      return;
+    }
+    // On a phone the return key is "Done": close the keyboard and leave the
+    // posters up to tap. Submitting from here queued misspelt titles by accident.
+    if (e.key === 'Enter' && telegramTouchKeyboard()) {
+      e.preventDefault();
+      telegramMovieName.blur();
+      if (telegramMovieName.value.trim().length >= 2 && telegramTitleResults?.hidden && !telegramPicked) lookupTelegramTitles();
+    }
+  });
+  telegramMovieForm.querySelectorAll('input[name="telegram-media-type"]').forEach((el) => {
+    el.addEventListener('change', () => {
+      // Switching Movie ↔ Webseries re-runs the lookup against the other TMDB index.
+      if (telegramPicked && telegramPicked.mediaType !== getTelegramMediaType()) clearTelegramPick();
+      if (telegramMovieName.value.trim().length >= 2) lookupTelegramTitles();
+    });
+  });
+  if (telegramTitlePicked) {
+    telegramTitlePicked.addEventListener('click', (e) => {
+      if (e.target.closest('#telegram-title-unpick')) {
+        clearTelegramPick();
+        telegramMovieName.focus();
+        lookupTelegramTitles();
+        return;
+      }
+      const chip = e.target.closest('.telegram-lang-chip');
+      if (chip) pickTelegramLanguage(chip.dataset.lang);
+    });
+  }
+  document.addEventListener('click', (e) => {
+    if (!telegramTitleResults || telegramTitleResults.hidden) return;
+    if (e.target.closest('#telegram-title-results') || e.target === telegramMovieName) return;
+    hideTelegramTitleResults();
+  });
+
   telegramMovieForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     const title = telegramMovieName.value.trim();
@@ -9272,9 +10247,20 @@ if (telegramMovieForm) {
 
     const mediaType = getTelegramMediaType();
     const payload = { title, movieName: title, mediaType };
+    if (telegramPicked && telegramPicked.title === title && telegramPicked.mediaType === mediaType) {
+      if (telegramPickedLanguage == null) {
+        setStatus(telegramMovieStatus, 'Choose the audio language first (or "Any").', 'error');
+        telegramTitlePicked?.querySelector('.telegram-lang-chip')?.focus();
+        return;
+      }
+      if (telegramPicked.year) payload.year = telegramPicked.year;
+      if (telegramPicked.tmdbId) payload.tmdbId = telegramPicked.tmdbId;
+      if (telegramPickedLanguage) payload.language = telegramPickedLanguage;
+    }
+    hideTelegramTitleResults();
 
     if (mediaType === 'movie') {
-      payload.quality = telegramMovieQuality ? telegramMovieQuality.value : 'Best';
+      payload.quality = 'Best';
     } else {
       const season = Number(telegramSeason?.value);
       if (!Number.isInteger(season) || season < 1) {
@@ -9307,12 +10293,182 @@ if (telegramMovieForm) {
       if (!r.ok) throw new Error(body.error || 'Could not add download.');
       const label = body.job?.movieName || title;
       telegramMovieName.value = '';
+      clearTelegramPick();
       if (telegramSeason) telegramSeason.value = '';
       if (telegramEpisode) telegramEpisode.value = '';
-      setStatus(telegramMovieStatus, `Added "${label}" to the download queue.`, 'ok');
+      setStatus(telegramMovieStatus, `Added "${label}" to the Add to Cinewave queue.`, 'ok');
       await loadTelegramJobs();
     } catch (err) {
       setStatus(telegramMovieStatus, err.message || 'Could not add download.', 'error');
+    }
+  });
+
+  // ---- OTT releases: films that reached OTT in India, week by week, grouped by
+  // language. Add queues one film exactly like the search box; nothing else
+  // downloads on its own. ----
+  const ottView = document.querySelector('#ott-view');
+  const ottList = document.querySelector('#ott-list');
+  const ottLangs = document.querySelector('#ott-langs');
+  const OTT_GROUPS = [['te', 'Telugu'], ['ta', 'Tamil'], ['kn', 'Kannada'], ['ml', 'Malayalam'], ['hi', 'Hindi'], ['en', 'English'], ['other', 'Others']];
+  let ottWeek = 0;
+  let ottData = null;
+  let ottSeq = 0;
+  let ottSel = []; // empty = every language
+  try { ottSel = JSON.parse(localStorage.getItem('cw-ott-langs') || '[]'); } catch { ottSel = []; }
+  const ottGroup = (lang) => (OTT_GROUPS.some(([k]) => k === lang) ? lang : 'other');
+  const ottDay = (ymd) => {
+    const [y, m, d] = ymd.split('-').map(Number);
+    return new Date(y, m - 1, d).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+  };
+
+  function ottCard(it) {
+    let btn;
+    if (it.inLibrary) btn = '<button type="button" class="ott-btn is-done" disabled>In library</button>';
+    else if (it.jobState === 'completed') btn = '<button type="button" class="ott-btn is-done" disabled>Downloaded</button>';
+    else if (it.jobState && it.jobState !== 'failed') btn = '<button type="button" class="ott-btn is-done" disabled>In queue</button>';
+    else btn = `<button type="button" class="ott-btn primary" data-add="${it.tmdbId}">${it.jobState === 'failed' ? 'Try again' : 'Add'}</button>`;
+    return `
+      <div class="ott-card${it.inLibrary ? ' is-owned' : ''}">
+        <button type="button" class="ott-open" data-info="${it.tmdbId}" aria-label="Details for ${escapeHtml(it.title)}">
+          <span class="ott-poster">
+            ${it.poster ? `<img src="${escapeHtml(it.poster)}" alt="" loading="lazy">` : `<span class="ott-noposter">${escapeHtml(it.title)}</span>`}
+            ${it.ott ? `<span class="ott-service">${escapeHtml(it.ott)}</span>` : ''}
+            ${it.rating ? `<span class="ott-rating">★ ${escapeHtml(it.rating)}</span>` : ''}
+          </span>
+          <strong class="ott-title">${escapeHtml(it.title)}</strong>
+        </button>
+        <small class="ott-when">${escapeHtml(ottDay(it.date))}${it.year ? ` · ${escapeHtml(it.year)}` : ''}</small>
+        ${btn}
+      </div>`;
+  }
+
+  function renderOtt() {
+    if (!ottData) return;
+    const items = ottData.items || [];
+    const count = (k) => items.filter((it) => ottGroup(it.language) === k).length;
+    ottLangs.innerHTML = `<button type="button" data-lang="" class="${ottSel.length ? '' : 'is-on'}" aria-pressed="${!ottSel.length}">All <small>${items.length}</small></button>`
+      + OTT_GROUPS.filter(([k]) => count(k) || ottSel.includes(k)).map(([k, n]) => `<button type="button" data-lang="${k}" class="${ottSel.includes(k) ? 'is-on' : ''}" aria-pressed="${ottSel.includes(k)}">${n} <small>${count(k)}</small></button>`).join('');
+    const shelves = OTT_GROUPS
+      .filter(([k]) => !ottSel.length || ottSel.includes(k))
+      .map(([k, n]) => {
+        const list = items.filter((it) => ottGroup(it.language) === k).sort((a, b) => b.date.localeCompare(a.date));
+        return list.length ? `<section class="ott-shelf"><h4>${n} <small>${list.length}</small></h4><div class="ott-cards">${list.map(ottCard).join('')}</div></section>` : '';
+      }).join('');
+    ottList.innerHTML = shelves || '<p class="access-empty">Nothing released on OTT in these languages this week.</p>';
+  }
+
+  async function loadOtt() {
+    const seq = ++ottSeq;
+    document.querySelector('#ott-week').textContent = ottWeek === 0 ? 'This week' : ottWeek === -1 ? 'Last week' : `${-ottWeek} weeks ago`;
+    document.querySelector('#ott-range').textContent = '';
+    document.querySelector('#ott-next').disabled = ottWeek >= 0;
+    document.querySelector('#ott-prev').disabled = ottWeek <= -8;
+    ottList.innerHTML = '<p class="access-empty">Loading releases…</p>';
+    try {
+      const r = await fetch(`/api/telegram/ott-releases?week=${ottWeek}`);
+      const body = await r.json().catch(() => ({}));
+      if (seq !== ottSeq) return;
+      if (!r.ok) throw new Error(body.error || 'Could not load OTT releases.');
+      ottData = body;
+      document.querySelector('#ott-range').textContent = `${ottDay(body.from)} – ${ottDay(body.to)}`;
+      renderOtt();
+    } catch (err) {
+      if (seq === ottSeq) ottList.innerHTML = `<p class="access-empty">${escapeHtml(err.message)}</p>`;
+    }
+  }
+
+  document.querySelectorAll('.add-mode [data-mode]').forEach((tab) => tab.addEventListener('click', () => {
+    const ott = tab.dataset.mode === 'ott';
+    document.querySelectorAll('.add-mode [data-mode]').forEach((t) => t.setAttribute('aria-selected', String(t === tab)));
+    if (ottView) ottView.hidden = !ott;
+    telegramMovieForm.hidden = ott;
+    if (ott && !ottData) loadOtt();
+  }));
+  document.querySelector('#ott-prev')?.addEventListener('click', () => { ottWeek -= 1; loadOtt(); });
+  document.querySelector('#ott-next')?.addEventListener('click', () => { ottWeek += 1; loadOtt(); });
+  ottLangs?.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-lang]');
+    if (!b) return;
+    const k = b.dataset.lang;
+    // Tapping a language shows only it; tapping more adds them; All resets.
+    ottSel = !k ? [] : ottSel.includes(k) ? ottSel.filter((x) => x !== k) : [...ottSel, k];
+    try { localStorage.setItem('cw-ott-langs', JSON.stringify(ottSel)); } catch { /* private mode */ }
+    renderOtt();
+  });
+  /** Queue one OTT film, exactly like the search box. Throws with the server's message. */
+  async function ottAdd(it) {
+    const payload = { title: it.title, movieName: it.title, mediaType: 'movie', quality: 'Best', tmdbId: it.tmdbId };
+    if (it.year) payload.year = it.year;
+    if (TMDB_LANG_NAMES[it.language]) payload.language = TMDB_LANG_NAMES[it.language];
+    const r = await fetch('/api/telegram/jobs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(body.error || 'Could not add download.');
+    it.jobState = 'queued';
+    renderOtt();
+    loadTelegramJobs().catch(() => {});
+  }
+
+  const ottState = (it) => (it.inLibrary ? 'In library'
+    : it.jobState === 'completed' ? 'Downloaded'
+      : it.jobState && it.jobState !== 'failed' ? 'In queue' : '');
+
+  /** The film's info sheet, as for a library film, with Add where Play would be. */
+  function openOttInfo(it) {
+    openInfoSheet({
+      id: `ott-${it.tmdbId}`,
+      name: it.title,
+      movieTitle: it.title,
+      mime: 'video/ott',
+      audioLanguages: TMDB_LANG_NAMES[it.language] ? [TMDB_LANG_NAMES[it.language]] : [],
+      infoUrl: `/api/telegram/ott-info/${it.tmdbId}`,
+      ott: {
+        poster: it.poster,
+        button() {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'info-play';
+          // The + only on an action; a state (In library, In queue…) is plain text.
+          const label = (text, icon = true) => { b.innerHTML = `${icon ? '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg>' : ''}<span>${escapeHtml(text)}</span>`; };
+          const state = ottState(it);
+          label(state || (it.jobState === 'failed' ? 'Try again' : 'Add'), !state);
+          b.disabled = Boolean(state);
+          b.addEventListener('click', async () => {
+            b.disabled = true;
+            label('Adding…');
+            try {
+              await ottAdd(it);
+              label('In queue', false);
+            } catch (err) {
+              b.disabled = false;
+              label(err.message || 'Could not add download.', false);
+            }
+          });
+          return b;
+        },
+      },
+    });
+  }
+
+  ottList?.addEventListener('click', async (e) => {
+    const open = e.target.closest('button[data-info]');
+    const it0 = open && ottData?.items.find((x) => String(x.tmdbId) === open.dataset.info);
+    if (it0) { openOttInfo(it0); return; }
+    const b = e.target.closest('button[data-add]');
+    if (!b) return;
+    const it = ottData?.items.find((x) => String(x.tmdbId) === b.dataset.add);
+    if (!it) return;
+    b.disabled = true;
+    b.textContent = 'Adding…';
+    try {
+      await ottAdd(it);
+    } catch (err) {
+      b.disabled = false;
+      b.textContent = 'Try again';
+      b.insertAdjacentHTML('afterend', `<small class="ott-error">${escapeHtml(err.message || 'Could not add download.')}</small>`);
     }
   });
 }
@@ -9464,17 +10620,18 @@ loadSettings().then(() => {
 
   // Everyday work first, one-time setup below. Anything not listed goes last.
   const SETTINGS_GROUPS = [
-    { label: 'Manage', ids: ['requests-panel', 'downloads-panel', 'access-panel'] },
+    { label: 'Manage', ids: ['requests-panel', 'downloads-panel', 'access-panel', 'activity-panel'] },
     { label: 'Set up', ids: ['folder-panel', 'telegram-panel', 'email-panel', 'metadata-panel', 'packaging-panel'] },
   ];
   const SETTINGS_ICONS = {
     'requests-panel': '<path fill="currentColor" fill-rule="evenodd" d="M3 6.75A1.75 1.75 0 0 1 4.75 5h10.5A1.75 1.75 0 0 1 17 6.75v1.4a.6.6 0 0 1-.44.58 1.3 1.3 0 0 0 0 2.54.6.6 0 0 1 .44.58v1.4A1.75 1.75 0 0 1 15.25 15H4.75A1.75 1.75 0 0 1 3 13.25v-1.4a.6.6 0 0 1 .44-.58 1.3 1.3 0 0 0 0-2.54.6.6 0 0 1-.44-.58v-1.4Zm1.75-.25a.25.25 0 0 0-.25.25v.96a2.8 2.8 0 0 1 0 4.58v.96c0 .14.11.25.25.25h10.5a.25.25 0 0 0 .25-.25v-.96a2.8 2.8 0 0 1 0-4.58v-.96a.25.25 0 0 0-.25-.25H4.75Z"/>',
-    'downloads-panel': '<path fill="currentColor" d="M10 2.75a.75.75 0 0 1 .75.75v7.69l2.72-2.72a.75.75 0 1 1 1.06 1.06l-4 4a.75.75 0 0 1-1.06 0l-4-4a.75.75 0 0 1 1.06-1.06l2.72 2.72V3.5a.75.75 0 0 1 .75-.75ZM3.5 13.25a.75.75 0 0 1 .75.75v1.25c0 .14.11.25.25.25h11a.25.25 0 0 0 .25-.25V14a.75.75 0 0 1 1.5 0v1.25A1.75 1.75 0 0 1 15.5 17h-11a1.75 1.75 0 0 1-1.75-1.75V14a.75.75 0 0 1 .75-.75Z"/>',
+    'downloads-panel': '<path fill="currentColor" d="M10 3.25a.75.75 0 0 1 .75.75v5.25H16a.75.75 0 0 1 0 1.5h-5.25V16a.75.75 0 0 1-1.5 0v-5.25H4a.75.75 0 0 1 0-1.5h5.25V4a.75.75 0 0 1 .75-.75Z"/>',
     'access-panel': '<path fill="currentColor" d="M7.5 3a3 3 0 1 0 0 6 3 3 0 0 0 0-6ZM6 6a1.5 1.5 0 1 1 3 0 1.5 1.5 0 0 1-3 0Zm7.5-1a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5Zm-1 2.5a1 1 0 1 1 2 0 1 1 0 0 1-2 0ZM2 15c0-2.48 2.47-4.25 5.5-4.25S13 12.52 13 15a.75.75 0 0 1-1.5 0c0-1.42-1.6-2.75-4-2.75S3.5 13.58 3.5 15A.75.75 0 0 1 2 15Zm11.5-3.5c2.32 0 4.5 1.3 4.5 3.5a.75.75 0 0 1-1.5 0c0-1.12-1.27-2-3-2a.75.75 0 0 1 0-1.5Z"/>',
     'folder-panel': '<path fill="currentColor" d="M2.75 5.25A1.75 1.75 0 0 1 4.5 3.5h3.13c.46 0 .9.18 1.24.51l1.12 1.12c.05.05.11.07.18.07h5.33a1.75 1.75 0 0 1 1.75 1.75v7.3a1.75 1.75 0 0 1-1.75 1.75H4.5a1.75 1.75 0 0 1-1.75-1.75v-9Zm1.75-.25a.25.25 0 0 0-.25.25v9c0 .14.11.25.25.25h11a.25.25 0 0 0 .25-.25v-7.3a.25.25 0 0 0-.25-.25h-5.33c-.46 0-.9-.18-1.24-.51L7.81 5.07A.25.25 0 0 0 7.63 5H4.5Z"/>',
     'telegram-panel': '<path fill="currentColor" d="M17.2 3.3a.9.9 0 0 0-.94-.14L2.9 8.5a.9.9 0 0 0 .05 1.69l3.3 1.08 1.27 4.06a.9.9 0 0 0 1.49.37l1.86-1.84 3.3 2.43a.9.9 0 0 0 1.42-.53l2.06-11.43a.9.9 0 0 0-.46-1.03ZM8.3 11.1l5.55-4.2-4.38 5.1-.33 2.07-.84-2.97Z"/>',
     'email-panel': '<path fill="currentColor" d="M3.75 4.5A1.75 1.75 0 0 0 2 6.25v7.5c0 .97.78 1.75 1.75 1.75h12.5c.97 0 1.75-.78 1.75-1.75v-7.5A1.75 1.75 0 0 0 16.25 4.5H3.75Zm-.25 2.1 6.1 4.06c.24.16.56.16.8 0L16.5 6.6v7.15a.25.25 0 0 1-.25.25H3.75a.25.25 0 0 1-.25-.25V6.6Zm12-.6L10 9.66 4.5 6h11Z"/>',
     'metadata-panel': '<path fill="currentColor" d="M10 2.75a.75.75 0 0 1 .67.42l1.83 3.7 4.09.6a.75.75 0 0 1 .41 1.28l-2.96 2.88.7 4.07a.75.75 0 0 1-1.09.79L10 14.57l-3.65 1.92a.75.75 0 0 1-1.09-.79l.7-4.07L3 8.75a.75.75 0 0 1 .42-1.28l4.08-.6 1.83-3.7A.75.75 0 0 1 10 2.75Zm0 2.44L8.67 7.88a.75.75 0 0 1-.56.41l-2.97.43 2.15 2.1c.18.17.26.42.22.66l-.51 2.96 2.65-1.4a.75.75 0 0 1 .7 0l2.65 1.4-.5-2.96a.75.75 0 0 1 .21-.66l2.15-2.1-2.97-.43a.75.75 0 0 1-.56-.41L10 5.19Z"/>',
+    'activity-panel': '<path fill="currentColor" d="M10 2.5a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15ZM4 10a6 6 0 1 1 12 0 6 6 0 0 1-12 0Zm6-3.25a.875.875 0 1 1 0 1.75.875.875 0 0 1 0-1.75ZM9.25 9.5a.75.75 0 0 1 1.5 0v4a.75.75 0 0 1-1.5 0v-4Z"/>',
     'packaging-panel': '<path fill="currentColor" d="M11.36 2.31a.75.75 0 0 1 .4.85L10.69 8h4.56a.75.75 0 0 1 .58 1.22l-6.5 8a.75.75 0 0 1-1.31-.64L9.08 12H4.75a.75.75 0 0 1-.58-1.22l6.25-8.25a.75.75 0 0 1 .94-.22ZM6.29 10.5h3.71a.75.75 0 0 1 .73.92l-.6 2.63 3.54-4.55h-3.92a.75.75 0 0 1-.73-.91l.65-2.94-3.38 4.85Z"/>',
   };
   const shell = $('.settings-shell');
@@ -9825,10 +10982,10 @@ function continueShelf(list, id = 'continue') {
 }
 
 /** Newest first, one tile per title; the newest episode decides a show's place. */
-function recentShelf(list, groupIndex, { id, title, sub, since = 0, min = 2, limit = 24 }) {
+function recentShelf(list, groupIndex, { id, kind, title, sub, since = 0, min = 2, limit = 24 }) {
   const newest = list.filter((item) => addedAt(item) >= since).sort((a, b) => addedAt(b) - addedAt(a));
   const entries = collapseSeries(newest, groupIndex).slice(0, limit);
-  return entries.length >= min ? { id, title, sub, entries } : null;
+  return entries.length >= min ? { id, kind, title, sub, entries } : null;
 }
 
 /** Top 10 by engagement heat, episodes pooled into their show. */
@@ -9873,9 +11030,15 @@ function buildShelves(list, entries) {
   const shelves = [
     comingSoonShelf(list),
     continueShelf(list),
-    recentShelf(list, groupIndex, { id: 'recent', title: 'Recently Added', sub: 'New on Cinewave' }),
-    topShelf(list, groupIndex, { id: 'top', title: 'Top 10 on Cinewave', sub: 'Most watched right now' }),
   ].filter(Boolean);
+  const cont = shelves.find((x) => x.id === 'continue');
+  shelves.push(...[
+    becauseShelf(list, groupIndex, cont),
+    recentShelf(list, groupIndex, {
+      id: 'added', kind: 'added', title: 'Just added', sub: 'New on Cinewave', since: Date.now() - 14 * DAY_MS, min: 1, limit: 16,
+    }),
+    topShelf(list, groupIndex, { id: 'top', title: 'Top 10 on Cinewave', sub: 'Most watched right now' }),
+  ].filter(Boolean));
 
   // Web series — shows with the freshest episode first.
   const series = entries
@@ -9886,29 +11049,16 @@ function buildShelves(list, entries) {
     shelves.push({ id: 'series', title: 'Web Series', sub: `${series.length} show${series.length === 1 ? '' : 's'}`, entries: series });
   }
 
-  // Movies — best rated first so the row reads as a recommendation, not a dump.
-  const films = list.filter(isFilm).map((item) => ({ type: 'item', item })).sort(compareQuality);
-  if (films.length) {
-    const rated = films.some((e) => ratingOf(e.item) > 0);
-    shelves.push({
-      id: 'movies',
-      title: 'Movies',
-      sub: rated ? 'Highest rated first' : `${films.length} title${films.length === 1 ? '' : 's'}`,
-      entries: films,
-    });
-  }
-
+  // Language rows, then genre rows — best first in each.
   const titles = collapseSeries(list.filter(isLibraryVideo), groupIndex);
-  shelves.push(...groupShelves(titles, (entry) => entryFacts(entry).genres || [], {
-    idPrefix: 'genre', title: (genre) => genre,
-  }));
-
-  // Language rows — skipped when the viewer already filtered to one language.
   if (activeLanguage === 'all') {
     shelves.push(...groupShelves(titles, (entry) => itemLanguages(entryFacts(entry)), {
-      idPrefix: 'lang', title: (lang) => `${lang} Movies & Series`, limit: 4, minGroups: 2,
+      idPrefix: 'lang', title: (lang) => `${lang} movies & series`, limit: 3, minGroups: 2,
     }));
   }
+  shelves.push(...groupShelves(titles, (entry) => entryFacts(entry).genres || [], {
+    idPrefix: 'genre', title: (genre) => genre, limit: 4,
+  }));
 
   // Shared folders and loose uploads, newest first — mirrors the TV app.
   for (const album of albumItems) {
@@ -9970,10 +11120,16 @@ function buildHeroSlide(entry, { fresh, index, total }) {
   img.decoding = 'async';
   if (index === 0) img.fetchPriority = 'high';
   else img.loading = 'lazy';
-  img.src = isSeries ? `/backdrop/series/${encodeURIComponent(group.key)}` : `/backdrop/${item.id}`;
+  img.src = isSeries ? `/backdrop/series/${encodeURIComponent(group.key)}` : `/backdrop/${item.id}${item.thumbVersion ? `?v=${encodeURIComponent(item.thumbVersion)}` : ''}`;
   img.addEventListener('load', () => img.classList.add('is-ready'));
   img.addEventListener('error', () => slide.classList.add('no-art'));
-  art.append(img);
+  // Phones show the tall poster instead of the wide backdrop.
+  const picture = document.createElement('picture');
+  const tall = document.createElement('source');
+  tall.media = '(max-width: 760px)';
+  tall.srcset = `/thumb/${(isSeries ? group.episodes[0] : item).id}?v=poster&w=600`;
+  picture.append(tall, img);
+  art.append(picture);
 
   const scrim = document.createElement('div');
   scrim.className = 'hero-scrim';
@@ -9992,7 +11148,7 @@ function buildHeroSlide(entry, { fresh, index, total }) {
   if (ratingOf(facts) > 0) {
     meta.push(`<span class="hero-rating"><svg viewBox="0 0 20 20" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M10 1.8l2.5 5.3 5.8.7-4.3 4 1.1 5.7L10 14.7l-5.1 2.8 1.1-5.7-4.3-4 5.8-.7L10 1.8Z"/></svg>${ratingOf(facts).toFixed(1)}</span>`);
   }
-  if (facts.certification) meta.push(`<span class="hero-cert">${escapeHtml(facts.certification)}</span>`);
+  if (certLabel(facts.certification)) meta.push(`<span class="hero-cert">${escapeHtml(certLabel(facts.certification))}</span>`);
 
   let kicker;
   if (fresh) kicker = isSeries ? 'New episodes this week' : 'New this week';
@@ -10014,6 +11170,7 @@ function buildHeroSlide(entry, { fresh, index, total }) {
         <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M8 5.5v13l11-6.5L8 5.5Z"/></svg>
         <span>${escapeHtml(playLabel)}</span>
       </button>
+      <span class="hero-mylist-slot"></span>
       <button type="button" class="hero-info hero-more">
         <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M10 2a8 8 0 1 1 0 16 8 8 0 0 1 0-16Zm0 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13ZM10 8.5c.41 0 .75.34.75.75v4a.75.75 0 0 1-1.5 0v-4c0-.41.34-.75.75-.75Zm0-3a1 1 0 1 1 0 2 1 1 0 0 1 0-2Z"/></svg>
         <span>More info</span>
@@ -10025,6 +11182,9 @@ function buildHeroSlide(entry, { fresh, index, total }) {
     if (isSeries) playEpisode(group, item);
     else inlinePlayer(item);
   });
+  const listBtn = myListButton(myListRefFor(item));
+  listBtn.classList.add('hero-mylist');
+  body.querySelector('.hero-mylist-slot').replaceWith(listBtn);
   body.querySelector('.hero-more').addEventListener('click', () => {
     if (isSeries) openSeriesSheet(group);
     else openInfoSheet(item);
@@ -10526,7 +11686,173 @@ function clearBrowseHome() {
   rememberShelfScroll();
   browseRoot.innerHTML = '';
   browseRoot.hidden = true;
-  document.body.classList.remove('is-browsing');
+  document.body.classList.remove('is-browsing', 'home-hero');
+}
+
+/** Continue watching as wide stills: play button, time left, progress. */
+function buildContinueWide(shelf, groupIndex) {
+  const section = document.createElement('section');
+  section.className = 'cw';
+  section.setAttribute('aria-labelledby', 'shelf-continue');
+  section.innerHTML = '<div class="home-head"><h3 id="shelf-continue">Continue watching</h3></div>';
+  const grid = document.createElement('div');
+  grid.className = 'cw-grid';
+  grid.setAttribute('role', 'list');
+  shelf.entries.forEach(({ item }) => {
+    const group = isEpisode(item) ? groupIndex.get(item.series.key) : null;
+    const title = group ? group.title : displayTitle(item);
+    const art = group && item.series && group.episodes.some((e) => e.seriesBackdrop)
+      ? `/backdrop/series/${encodeURIComponent(group.key)}`
+      : (item.hasBackdrop ? `/backdrop/${item.id}${item.thumbVersion ? `?v=${encodeURIComponent(item.thumbVersion)}` : ''}` : `/thumb/${item.id}`);
+    const pct = Math.round(Math.min(1, Math.max(0, watchedFraction(item.id))) * 100);
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'cw-card';
+    card.setAttribute('role', 'listitem');
+    card.setAttribute('aria-label', `Resume ${title}, ${shelfDetail(item, { resume: true })}`);
+    card.innerHTML = `
+      <img src="${escapeHtml(art)}" alt="" loading="lazy" decoding="async">
+      <span class="cw-shade" aria-hidden="true"></span>
+      <span class="cw-play" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M8 5.5v13l11-6.5L8 5.5Z"/></svg></span>
+      <span class="cw-text"><b>${escapeHtml(title)}</b><small>${escapeHtml(shelfDetail(item, { resume: true }))}</small></span>
+      <span class="cw-bar" aria-hidden="true"><i style="width:${pct}%"></i></span>`;
+    card.addEventListener('click', () => {
+      if (document.querySelector('.nf-player')) return;
+      if (group) playEpisode(group, item);
+      else inlinePlayer(item);
+    });
+    grid.append(card);
+  });
+  section.append(grid);
+  return section;
+}
+
+/** The "Can't find a movie?" tile at the end of Just added; null when this viewer can do neither. */
+function requestTile() {
+  const request = document.querySelector('#request-btn');
+  const add = document.querySelector('#open-downloads');
+  const target = (request && !request.hidden && request) || (add && !add.hidden && add);
+  if (!target) return null;
+  const cell = document.createElement('div');
+  cell.className = 'shelf-cell';
+  cell.setAttribute('role', 'listitem');
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'request-tile';
+  b.innerHTML = '<span class="request-tile-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22"><path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" d="M12 5v14M5 12h14"/></svg></span><b>Can’t find a movie?</b><small>Request it and we’ll add it</small>';
+  b.addEventListener('click', () => target.click());
+  cell.append(b);
+  return cell;
+}
+
+/** Just added: TODAY / NEW badges in place of the generic flag, request tile last. */
+function buildJustAdded(shelf) {
+  const section = buildShelf(shelf);
+  const now = Date.now();
+  section.querySelectorAll('.shelf-track > .shelf-cell').forEach((cell, i) => {
+    const entry = shelf.entries[i];
+    if (!entry) return;
+    const when = entry.type === 'series' ? addedAt(newestEpisode(entry.group)) : addedAt(entry.item);
+    const badge = HomeLogic.addedBadge(when, now);
+    if (!badge) return;
+    let flag = cell.querySelector('.tile-flag');
+    if (!flag) {
+      flag = document.createElement('span');
+      flag.className = 'tile-flag';
+      cell.querySelector('.preview')?.append(flag);
+    }
+    flag.textContent = badge === 'TODAY' ? 'Today' : 'New';
+    flag.classList.toggle('is-today', badge === 'TODAY');
+  });
+  const tile = requestTile();
+  if (tile) section.querySelector('.shelf-track').append(tile);
+  return section;
+}
+
+/* —— Mood tiles: six moods mapped to genres; a tile opens its titles as a row below —— */
+const HOME_MOODS = [
+  { id: 'feel', name: 'Feel-good', genres: ['Comedy', 'Family', 'Music', 'Animation'], icon: '<circle cx="12" cy="12" r="9"/><path d="M8 14.5a5 5 0 0 0 8 0M9 9.5h.01M15 9.5h.01"/>' },
+  { id: 'edge', name: 'Edge of your seat', genres: ['Thriller', 'Action', 'Crime', 'Mystery'], icon: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>' },
+  { id: 'date', name: 'Date night', genres: ['Romance'], icon: '<path d="M12 20s-7-4.5-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.5-7 10-7 10z"/>' },
+  { id: 'laugh', name: 'Laugh out loud', genres: ['Comedy'], icon: '<circle cx="12" cy="12" r="9"/><path d="M7.5 13h9a4.5 4.5 0 0 1-9 0zM8.5 9l1.5-1 1.5 1M12.5 9l1.5-1 1.5 1"/>' },
+  { id: 'epic', name: 'Epic stories', genres: ['Adventure', 'Fantasy', 'History', 'War'], icon: '<path d="m2 20 7-12 4 6 3-4 6 10z"/><circle cx="17" cy="6" r="2"/>' },
+  { id: 'mind', name: 'Mind-bending', genres: ['Science Fiction', 'Mystery'], icon: '<path d="M12 12a1.5 1.5 0 1 1 1.5-1.5A3 3 0 0 1 10.5 14 4.5 4.5 0 0 1 6 9.5 6 6 0 0 1 12 3.5a7.5 7.5 0 0 1 7.5 7.5A9 9 0 0 1 10.5 20"/>' },
+];
+let openMoodId = '';
+
+function buildMoodTiles(titles) {
+  const moods = HOME_MOODS
+    .map((m) => ({ ...m, entries: titles.filter((e) => (entryFacts(e).genres || []).some((g) => m.genres.includes(g))).sort(compareQuality) }))
+    .filter((m) => m.entries.length >= 3);
+  if (moods.length < 2) return null;
+  const section = document.createElement('section');
+  section.className = 'moods-sec';
+  section.setAttribute('aria-labelledby', 'moods-title');
+  section.innerHTML = '<div class="home-head"><h3 id="moods-title">What are you in the mood for?</h3></div>';
+  const grid = document.createElement('div');
+  grid.className = 'moods';
+  const slot = document.createElement('div');
+  slot.className = 'moods-open';
+  const open = (m, btn) => {
+    const same = openMoodId === m.id;
+    openMoodId = same ? '' : m.id;
+    grid.querySelectorAll('.mood').forEach((b) => b.setAttribute('aria-expanded', String(b === btn && !same)));
+    slot.replaceChildren();
+    if (!same) slot.append(buildShelf({ id: `mood:${m.id}`, title: m.name, sub: `${m.entries.length} titles`, entries: m.entries }));
+  };
+  moods.forEach((m) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `mood mood--${m.id}`;
+    b.setAttribute('aria-expanded', 'false');
+    b.innerHTML = `<svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true">${m.icon}</svg><span>${escapeHtml(m.name)}</span>`;
+    b.addEventListener('click', () => open(m, b));
+    grid.append(b);
+    if (openMoodId === m.id) { openMoodId = ''; open(m, b); }
+  });
+  section.append(grid, slot);
+  return section;
+}
+
+/* —— Phone-only chip row under the hero: Surprise me + quick filters —— */
+function buildHomeChips(titles) {
+  const wrap = document.createElement('div');
+  wrap.className = 'home-chips';
+  const chip = (label, onClick, cls = '') => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `home-chip ${cls}`.trim();
+    b.innerHTML = label;
+    b.addEventListener('click', onClick);
+    wrap.append(b);
+  };
+  if (titles.length) {
+    chip('<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="4"/><circle cx="8.5" cy="8.5" r="1.2"/><circle cx="15.5" cy="15.5" r="1.2"/><circle cx="12" cy="12" r="1.2"/></svg><span>Surprise me</span>', () => {
+      const e = titles[Math.floor(Math.random() * titles.length)];
+      if (e.type === 'series') openSeriesSheet(e.group);
+      else openInfoSheet(e.item);
+    }, 'is-hot');
+  }
+  const tabs = [...document.querySelectorAll('#primary-nav .primary-nav-link[data-tab]')].filter((b) => b.dataset.tab !== 'home' && !b.hidden);
+  tabs.forEach((t) => chip(escapeHtml(t.dataset.tab === 'languages' ? 'Languages' : t.textContent.trim()), () => t.click()));
+  return wrap.children.length ? wrap : null;
+}
+
+/** "Because you watched X": titles sharing a genre with the newest thing in progress. */
+function becauseShelf(list, groupIndex, cont) {
+  const seed = cont && cont.entries[0];
+  if (!seed) return null;
+  const seedFacts = entryFacts(seed);
+  const genres = seedFacts.genres || [];
+  if (!genres.length) return null;
+  const watching = new Set(cont.entries.map((e) => entryKey(e)));
+  const titles = collapseSeries(list.filter(isLibraryVideo), groupIndex)
+    .filter((e) => !watching.has(entryKey(e)) && (entryFacts(e).genres || []).some((g) => genres.includes(g)))
+    .sort(compareQuality)
+    .slice(0, 16);
+  if (titles.length < 3) return null;
+  const name = seed.type === 'series' ? seed.group.title : (isEpisode(seed.item) ? (groupIndex.get(seed.item.series.key)?.title || displayTitle(seed.item)) : displayTitle(seed.item));
+  return { id: 'because', title: `Because you watched ${name}`, sub: '', entries: titles };
 }
 
 function renderBrowseHome(list, entries) {
@@ -10537,7 +11863,19 @@ function renderBrowseHome(list, entries) {
   heroTrailerStop();
   const { slides, fresh } = pickHeroEntries(list, entries);
   if (slides.length) frag.append(buildHero(slides, { fresh }));
-  for (const shelf of buildShelves(list, entries)) frag.append(buildShelf(shelf));
+  document.body.classList.toggle('home-hero', slides.length > 0);
+  const groupIndex = seriesIndexOf(entries);
+  const titles = collapseSeries(list.filter((i) => isLibraryVideo(i) && !stillEncoding(i)), groupIndex);
+  const chips = buildHomeChips(titles);
+  if (chips) frag.append(chips);
+  for (const shelf of buildShelves(list, entries)) {
+    if (shelf.id === 'continue') frag.append(buildContinueWide(shelf, groupIndex));
+    else if (shelf.kind === 'added') frag.append(buildJustAdded(shelf));
+    else frag.append(buildShelf(shelf));
+    // Mood tiles sit right after Top 10 (or after the personal rows when there is no Top 10).
+    if (shelf.id === 'top') { const moods = buildMoodTiles(titles); if (moods) frag.append(moods); }
+  }
+  if (!frag.querySelector('.moods-sec')) { const moods = buildMoodTiles(titles); if (moods) frag.append(moods); }
 
   browseRoot.replaceChildren(frag);
   browseRoot.hidden = false;
@@ -10559,7 +11897,7 @@ function refreshBrowseHome() {
 /* ══════════════════════════════════════════════════════════════════
    Browse tabs — Netflix's top navigation.
    Home is the shelves + A–Z grid above. Series and Movies are the same rows
-   scoped to one kind, with a Genres picker; New & Popular is rows only; My List
+   scoped to one kind, with a Genres picker; My List
    is this viewer's saved titles; Browse by Languages is a filtered, sortable
    grid. A search always shows its results, whichever tab is open.
    ══════════════════════════════════════════════════════════════════ */
@@ -10597,7 +11935,44 @@ function syncPrimaryNav() {
     else link.removeAttribute('aria-current');
   });
   document.body.dataset.tab = activeTab;
+  syncTabbar(videos.length > 0, searching);
 }
+
+/* —— Phone bottom tab bar: mirrors the Browse nav, plus Search and Theatre —— */
+function syncTabbar(show, searching) {
+  if (!tabbar) return;
+  tabbar.hidden = !show;
+  document.body.classList.toggle('has-tabbar', show);
+  const searchOpen = searching || document.body.classList.contains('m-search');
+  tabbar.querySelectorAll('[data-tabbar]').forEach((b) => {
+    const k = b.dataset.tabbar;
+    if (k === 'theatre') b.hidden = !document.querySelector('#theatre-btn') || document.querySelector('#theatre-btn').hidden;
+    const on = k === 'search' ? searchOpen : (!searchOpen && k === activeTab);
+    b.classList.toggle('is-active', on);
+    if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  });
+}
+tabbar?.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-tabbar]');
+  if (!b) return;
+  const k = b.dataset.tabbar;
+  if (k === 'theatre') { document.querySelector('#theatre-btn')?.click(); return; }
+  if (k === 'search') {
+    document.body.classList.add('m-search');
+    const input = document.querySelector('#library-search-input');
+    input?.focus();
+    window.scrollTo({ top: 0 });
+    syncTabbar(true, Boolean(searchQuery.trim()));
+    return;
+  }
+  document.body.classList.remove('m-search');
+  primaryNav?.querySelector(`[data-tab="${k}"]`)?.click();
+  syncTabbar(true, Boolean(searchQuery.trim()));
+});
+document.querySelector('#library-search-input')?.addEventListener('blur', () => {
+  if (searchQuery.trim()) return;
+  setTimeout(() => { document.body.classList.remove('m-search'); syncTabbar(!tabbar?.hidden, false); }, 150);
+});
 
 primaryNav?.addEventListener('click', (e) => {
   const link = e.target.closest('[data-tab]');
@@ -10817,32 +12192,6 @@ function renderKindPage(frag, pool, kind) {
   };
 }
 
-/* —— New & Popular —— */
-function renderNewPage(frag, pool) {
-  const videos = pool.filter(isLibraryVideo);
-  const all = groupSeries(videos);
-  const groupIndex = seriesIndexOf(all);
-  frag.append(tabHead('New & Popular'));
-  appendHero(frag, videos, all);
-
-  const now = Date.now();
-  const likesOf = (entry) => entryItems(entry).reduce((sum, item) => sum + (Number(item.likes) || 0), 0);
-  const liked = all.filter((e) => likesOf(e) > 0).sort((a, b) => likesOf(b) - likesOf(a) || compareQuality(a, b)).slice(0, 20);
-  const acclaimed = all.filter((e) => ratingOf(entryFacts(e)) >= 7).sort(compareQuality).slice(0, 20);
-  const shelves = [
-    recentShelf(videos, groupIndex, { id: 'new:week', title: 'New on Cinewave', sub: 'Added this week', since: now - NEW_WINDOW_MS, min: 1 }),
-    topShelf(videos.filter(isFilm), groupIndex, { id: 'new:top-movies', title: 'Top 10 Movies', sub: 'Most watched right now' }),
-    topShelf(videos.filter(isEpisode), groupIndex, { id: 'new:top-series', title: 'Top 10 Series', sub: 'Most watched right now' }),
-    recentShelf(videos, groupIndex, { id: 'new:month', title: 'Recently Added', sub: 'The last 30 days', since: now - MONTH_MS })
-      || recentShelf(videos, groupIndex, { id: 'new:month', title: 'Recently Added', sub: 'Latest arrivals' }),
-    liked.length >= 3 ? { id: 'new:liked', title: 'Most Liked', sub: 'What viewers here loved', entries: liked } : null,
-    acclaimed.length >= 3 ? { id: 'new:acclaimed', title: 'Critically Acclaimed', sub: 'Rated 7 and up', entries: acclaimed } : null,
-  ].filter(Boolean);
-  if (shelves.length) appendShelves(frag, shelves);
-  else frag.append(tabEmpty('Nothing new yet', 'New arrivals and the most watched titles will show up here.'));
-  return { hidden: true, entries: [] };
-}
-
 /* —— My List —— */
 function renderMyListPage(frag, pool) {
   const byRef = new Map(groupSeries(pool.filter(isLibraryVideo)).map((e) => [entryKey(e), e]));
@@ -10871,7 +12220,10 @@ const LANG_SORTS = [
 function languagesOf(item, mode) {
   if (mode === 'original') {
     const original = item.originalLanguage || item.language;
-    return original ? [original] : [];
+    // A dub-only file (a Telugu dub of a Malayalam film) cannot be watched in the original
+    // language, so it belongs under Dubbing, not here.
+    if (!original || !audioLanguagesOf(item).includes(original)) return [];
+    return [original];
   }
   if (mode === 'dubbed') return itemLanguages(item).filter((lang) => isDubbedForLanguage(item, lang));
   return itemLanguages(item);
@@ -10929,6 +12281,7 @@ function renderLanguagesPage(frag, pool) {
 
 function renderTabPage() {
   if (!browseRoot) return;
+  document.body.classList.remove('home-hero');
   closeAllTileMenus();
   rememberShelfScroll();
   stopHeroAuto();
@@ -10943,7 +12296,6 @@ function renderTabPage() {
   const frag = document.createDocumentFragment();
   let grid;
   if (activeTab === 'series' || activeTab === 'movies') grid = renderKindPage(frag, pool, activeTab);
-  else if (activeTab === 'new') grid = renderNewPage(frag, pool);
   else if (activeTab === 'mylist') grid = renderMyListPage(frag, pool);
   else grid = renderLanguagesPage(frag, pool);
 
